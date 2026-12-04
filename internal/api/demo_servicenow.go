@@ -50,6 +50,15 @@ func (s *Server) handleMockServiceNowTable(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	legacyResponder := "dave.former@contoso.example"
+	legacyName := "Dave Former"
+	s.demoSnowMu.RLock()
+	if ov, ok := s.demoSnowOverrides["SNOW-LEGACY-ONCALL"]; ok && ov != "" {
+		legacyResponder = ov
+		legacyName = ov
+	}
+	s.demoSnowMu.RUnlock()
+
 	rows := []map[string]any{
 		{
 			"sys_id":            "snow-shift-1",
@@ -76,8 +85,8 @@ func (s *Server) handleMockServiceNowTable(w http.ResponseWriter, r *http.Reques
 			"u_rota_id":         "SNOW-LEGACY-ONCALL",
 			"schedule_name":     "Legacy Payments On-Call",
 			"time_zone":         "America/Chicago",
-			"u_responder_email": "dave.former@contoso.example",
-			"user_name":         "Dave Former",
+			"u_responder_email": legacyResponder,
+			"user_name":         legacyName,
 			"u_shift_start_utc": winStart,
 			"u_shift_end_utc":   winEnd,
 		},
@@ -457,6 +466,14 @@ func (s *Server) handleResolveRosterIssue(w http.ResponseWriter, r *http.Request
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		// Persist failover in the built-in ServiceNow mock so subsequent background polls
+		// keep the escalation target active until Reset Demo is pressed.
+		s.demoSnowMu.Lock()
+		if s.demoSnowOverrides == nil {
+			s.demoSnowOverrides = make(map[string]string)
+		}
+		s.demoSnowOverrides[req.ScheduleID] = fallback
+		s.demoSnowMu.Unlock()
 		// Reassign any staged agents that were pointing at the revoked human to the escalation target
 		reassigned := 0
 		if agents, err := s.reg.ListAgents(ctx); err == nil {

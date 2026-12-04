@@ -155,4 +155,6 @@ Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE).
 - **[Code of Conduct](CODE_OF_CONDUCT.md)**
 - **[Security Policy](SECURITY.md)**
 - **[G1 Institutional UI Design Standard](docs/g1_ui_design_standard.md)**
+- **[Interactive Demo Walkthrough: Entra ID + ServiceNow On-Call](docs/demo_walkthrough_entra_servicenow.md)**
+- **[On-Call Roster Duty Events (RFC 8417 SET Profile)](docs/oncall_roster_events.md)**
 - **[Supported Vendors & Legal Gates](docs/connectors.md)**

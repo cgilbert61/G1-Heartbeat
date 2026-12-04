@@ -118,6 +118,9 @@ func (s *Server) handleDemoImportEntra(w http.ResponseWriter, r *http.Request) {
 // so the active console session stays signed in, and re-seeding standard-idp).
 func (s *Server) handleDemoReset(w http.ResponseWriter, r *http.Request) {
 	s.conns.ResetSyncStates()
+	s.demoSnowMu.Lock()
+	s.demoSnowOverrides = make(map[string]string)
+	s.demoSnowMu.Unlock()
 	if s.store != nil {
 		if err := s.store.ResetAll(true); err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cgilbert61/G1-Heartbeat/internal/auth"
@@ -32,9 +33,11 @@ type Server struct {
 	ev        *evidence.Logger
 	conns     *connectors.Manager
 	rosterSvc *roster.Service
-	auth      *auth.Service
-	profile   string
-	mux       *http.ServeMux
+	auth              *auth.Service
+	profile           string
+	mux               *http.ServeMux
+	demoSnowMu        sync.RWMutex
+	demoSnowOverrides map[string]string
 }
 
 // NewServer creates the HTTP server handler.
@@ -57,9 +60,10 @@ func NewServer(
 		gr:      gr,
 		ev:      ev,
 		conns:   conns,
-		auth:    authSvc,
-		profile: profile,
-		mux:     http.NewServeMux(),
+		auth:              authSvc,
+		profile:           profile,
+		mux:               http.NewServeMux(),
+		demoSnowOverrides: make(map[string]string),
 	}
 	s.routes()
 	return s
