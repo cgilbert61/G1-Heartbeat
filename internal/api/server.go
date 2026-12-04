@@ -137,8 +137,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/roster/schedules", s.auth.RequireRoles(allRoles, s.handleListRosterSchedules))
 	s.mux.HandleFunc("GET /v1/roster/states", s.auth.RequireRoles(allRoles, s.handleListRosterStates))
 
-	// Interactive Demo: Mock Entra ID 100-agent paged import + Reset Demo
+	// Interactive Demo: Mock Entra ID 100-agent paged import + Mock ServiceNow On-Call Table API + Reset Demo
 	s.mux.HandleFunc("GET /v1/demo/mock-entra/v1.0/servicePrincipals", s.handleMockEntraAgents)
+	s.mux.HandleFunc("GET /v1/demo/mock-servicenow/api/now/table/{table}", s.handleMockServiceNowTable)
 	s.mux.HandleFunc("POST /v1/demo/import-entra", s.auth.RequireRoles(mutRoles, s.handleDemoImportEntra))
 	s.mux.HandleFunc("POST /v1/demo/reset", s.auth.RequireRoles(mutRoles, s.handleDemoReset))
 
@@ -515,6 +516,63 @@ func (s *Server) handleListRosterStates(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"states": list})
+}
+
+// handleMockServiceNowTable serves a built-in ServiceNow Table API mock so operators can save
+// and sync a realistic ServiceNow On-Call Roster demo configuration without external credentials.
+func (s *Server) handleMockServiceNowTable(w http.ResponseWriter, r *http.Request) {
+	table := strings.ToLower(r.PathValue("table"))
+	query := r.URL.Query().Get("sysparm_query")
+	now := time.Now().UTC().Truncate(time.Minute)
+	winStart := now.Add(-1 * time.Hour).Format(time.RFC3339)
+	winEnd := now.Add(7 * time.Hour).Format(time.RFC3339)
+
+	if strings.Contains(table, "escalation") {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"result": []map[string]any{
+				{"sys_id": "snow-u-alice", "u_rota_id": "SNOW-SRE-PRIMARY", "u_responder_email": "alice.oncall@corp.example", "user_name": "Alice OnCall"},
+				{"sys_id": "snow-u-bob", "u_rota_id": "SNOW-SRE-PRIMARY", "u_responder_email": "bob.secops@corp.example", "user_name": "Bob SecOps"},
+				{"sys_id": "snow-u-carol", "u_rota_id": "SNOW-SRE-PRIMARY", "u_responder_email": "carol.lead@corp.example", "user_name": "Carol Lead"},
+			},
+		})
+		return
+	}
+
+	rows := []map[string]any{
+		{
+			"sys_id":            "snow-shift-1",
+			"u_rota_id":         "SNOW-SRE-PRIMARY",
+			"schedule_name":     "Primary SRE Production On-Call",
+			"time_zone":         "America/New_York",
+			"u_responder_email": "alice.oncall@corp.example",
+			"user_name":         "Alice OnCall",
+			"u_shift_start_utc": winStart,
+			"u_shift_end_utc":   winEnd,
+		},
+		{
+			"sys_id":            "snow-shift-2",
+			"u_rota_id":         "SNOW-SECOPS-PRIMARY",
+			"schedule_name":     "SecOps Incident Commander",
+			"time_zone":         "UTC",
+			"u_responder_email": "bob.secops@corp.example",
+			"user_name":         "Bob SecOps",
+			"u_shift_start_utc": winStart,
+			"u_shift_end_utc":   winEnd,
+		},
+	}
+
+	if query != "" {
+		var filtered []map[string]any
+		for _, row := range rows {
+			if id, ok := row["u_rota_id"].(string); ok && strings.Contains(query, id) {
+				filtered = append(filtered, row)
+			}
+		}
+		if len(filtered) > 0 {
+			rows = filtered
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"result": rows})
 }
 
 func (s *Server) handleListConnectors(w http.ResponseWriter, r *http.Request) {

@@ -141,14 +141,45 @@
           </form>
         </div>
         <div class="card">
-          <div class="card-header"><div class="card-title">Bind Agent to Named Human</div></div>
+          <div class="card-header"><div class="card-title">Bind Agent to Named Human or On-Call Schedule</div></div>
           <form id="form-delegation">
             <div class="form-row">
               <div><label>Registered Agent ID</label><input id="del-agent" placeholder="agent-triage-01" required /></div>
+              <div>
+                <label>Designation Source</label>
+                <select id="del-mode">
+                  <option value="human">Static Named Human</option>
+                  <option value="roster">On-Call Roster Schedule (Dynamic)</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-row" id="del-human-row">
               <div><label>Named Human ID</label><input id="del-human" placeholder="alice@corp.example" required /></div>
             </div>
+            <div class="form-row hidden" id="del-roster-row">
+              <div>
+                <label>Staged On-Call Schedule</label>
+                <select id="del-roster-schedule">
+                  <option value="">— Stage a roster connector in Tab 3 first —</option>
+                </select>
+              </div>
+              <div>
+                <label>Roster Position</label>
+                <select id="del-roster-position">
+                  <option value="primary">primary (Current On-Call)</option>
+                  <option value="secondary">secondary (Backup / Escalation)</option>
+                </select>
+              </div>
+            </div>
             <div class="form-row">
-              <div><label>Standing Class</label><input id="del-class" value="standard-idp" required /></div>
+              <div>
+                <label>Standing Class (Signal Policy)</label>
+                <select id="del-class" required>
+                  <option value="standard-idp">standard-idp — idp_presence</option>
+                  <option value="oncall-idp">oncall-idp — oncall_roster AND idp_presence</option>
+                  <option value="oncall-only">oncall-only — oncall_roster (opt-in)</option>
+                </select>
+              </div>
               <div><label>Entitlements (comma-separated)</label><input id="del-ent" value="read:tickets,write:tickets" required /></div>
             </div>
             <button class="btn btn-primary" type="submit">Create Delegation</button>
@@ -193,15 +224,20 @@
       </div>
     </section>
 
-    <!-- TAB 3: Connectors (10 Vendors) -->
+    <!-- TAB 3: Connectors (10 Identity/PAM + 5 On-Call Roster) -->
     <section id="tab-connectors" class="hidden">
+      <div style="margin:0 0 12px;display:flex;align-items:center;justify-content:space-between;">
+        <h2 style="margin:0;font-size:14px;letter-spacing:0.06em;text-transform:uppercase;color:var(--accent);">Identity &amp; PAM Heartbeat Connectors (10 Vendors)</h2>
+        <span class="muted" style="font-size:12px;">signal_class: idp_presence / privileged_vault_session</span>
+      </div>
+
       <div class="card">
         <div class="card-header">
-          <div class="card-title">Configure Heartbeat Source (Write-Only Env Secret Refs — Zero Stored Customer Credentials)</div>
+          <div class="card-title">Configure Identity / PAM Source (Write-Only Env Secret Refs — Zero Stored Customer Credentials)</div>
         </div>
         <form id="form-connector">
           <div class="form-row">
-            <div><label>Vendor</label><select id="conn-vendor"></select></div>
+            <div><label>Identity / PAM Vendor</label><select id="conn-vendor"></select></div>
             <div><label>Source ID</label><input id="conn-source" placeholder="okta-prod" required /></div>
             <div><label>Issuer / Tenant URL</label><input id="conn-issuer" placeholder="https://tenant.example.com" /></div>
             <div><label>JWKS / API Base URL</label><input id="conn-api" placeholder="https://tenant.example.com/oauth2/v1/keys" /></div>
@@ -218,9 +254,58 @@
 
       <div class="card">
         <div class="card-header">
-          <div class="card-title">Supported Identity, PAM &amp; On-Call Roster Platforms (Transport, Signal Class &amp; Inventory Tier)</div>
+          <div class="card-title">Supported Identity &amp; PAM Platforms (Transport, Signal Class &amp; Inventory Tier)</div>
         </div>
         <div class="grid-3" id="connector-catalog"></div>
+      </div>
+
+      <div style="margin:28px 0 12px;padding-top:18px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;">
+        <h2 style="margin:0;font-size:14px;letter-spacing:0.06em;text-transform:uppercase;color:var(--accent);">On-Call Roster Connectors (5 Vendors)</h2>
+        <span class="muted" style="font-size:12px;">signal_class: oncall_roster · IdP wins always · Shift-clamped expiry</span>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Configure On-Call Roster Source (Write-Only Env Secret Refs)</div>
+            <div class="muted" style="font-size:12px;">Select your on-call vendor, endpoint URL, and env:// token ref. Schedules auto-load staged with zero authority until bound in Tab 2.</div>
+          </div>
+          <button class="btn" id="btn-demo-servicenow" type="button">Load ServiceNow Demo Config</button>
+        </div>
+        <form id="form-roster-connector">
+          <div class="form-row">
+            <div><label>On-Call Vendor</label><select id="roster-vendor"></select></div>
+            <div><label>Source ID</label><input id="roster-source" placeholder="pagerduty-prod" required /></div>
+            <div><label>API Base URL / Instance Endpoint</label><input id="roster-api" placeholder="https://api.pagerduty.com" required /></div>
+            <div><label>Secret Ref (env:// ONLY)</label><input id="roster-secret" placeholder="env://PAGERDUTY_API_TOKEN" /></div>
+          </div>
+          <div class="form-row">
+            <div><label>Poll Interval (s)</label><input id="roster-poll" type="number" value="60" min="5" /></div>
+            <div><label>Reconcile Interval (s)</label><input id="roster-reconcile" type="number" value="300" min="15" /></div>
+            <div><label>Heartbeat TTL (s)</label><input id="roster-ttl" type="number" value="300" min="10" /></div>
+          </div>
+          <div id="servicenow-extra-fields" class="hidden" style="margin:10px 0 14px;padding:12px;border:1px solid var(--border);border-radius:6px;background:rgba(255,255,255,0.02);">
+            <div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--accent);">ServiceNow Instance Table API Mapping (extra_config — never hard-coded)</div>
+            <div class="form-row">
+              <div><label>table_name</label><input id="snow-table" placeholder="u_acme_oncall_roster" /></div>
+              <div><label>schedule_field</label><input id="snow-sched-field" placeholder="u_rota_id" /></div>
+              <div><label>user_field</label><input id="snow-user-field" placeholder="u_responder_email" /></div>
+            </div>
+            <div class="form-row">
+              <div><label>start_field</label><input id="snow-start-field" placeholder="u_shift_start_utc" /></div>
+              <div><label>end_field</label><input id="snow-end-field" placeholder="u_shift_end_utc" /></div>
+              <div><label>escalation_table</label><input id="snow-esc-table" placeholder="u_acme_oncall_escalation" /></div>
+            </div>
+          </div>
+          <button class="btn btn-primary" type="submit">Save &amp; Sync On-Call Roster</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">Supported On-Call Roster Platforms (5 Vendors — signal_class: oncall_roster)</div>
+        </div>
+        <div class="grid-3" id="roster-connector-catalog"></div>
       </div>
 
       <div class="card">
@@ -229,7 +314,7 @@
         </div>
         <table>
           <thead>
-            <tr><th>Source</th><th>Schedule ID</th><th>Schedule Name</th><th>Timezone</th><th>Status</th><th>Last Synced</th></tr>
+            <tr><th>Source</th><th>Schedule ID</th><th>Schedule Name</th><th>Timezone</th><th>Status</th><th>Last Synced</th><th>Action</th></tr>
           </thead>
           <tbody id="tbl-roster-schedules"></tbody>
         </table>

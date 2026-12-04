@@ -200,6 +200,20 @@
         }).join('')
       : '<tr><td colspan="7" class="muted">No delegations registered.</td></tr>';
 
+    // Populate Standing Class dropdown in Tab 2 while preserving current selection
+    const delClassSel = $('del-class');
+    if (delClassSel && classes.length) {
+      const prev = delClassSel.value;
+      delClassSel.innerHTML = classes.map((c) => {
+        const joiner = c.require_all_signal_classes ? ' AND ' : ' OR ';
+        const policy = (c.required_signal_classes || []).join(joiner);
+        return `<option value="${esc(c.class_id)}">${esc(c.class_id)} — ${esc(policy)}</option>`;
+      }).join('');
+      if (prev && classes.some((c) => c.class_id === prev)) {
+        delClassSel.value = prev;
+      }
+    }
+
     $('tbl-classes').innerHTML = classes.map((c) => {
       const joiner = c.require_all_signal_classes ? ' <strong>AND</strong> ' : ' ';
       const sigBadges = (c.required_signal_classes || []).map((s) => `<span class="badge ${s === 'idp_presence' ? 'badge-ok' : 'badge-vault'}">${esc(s)}</span>`).join(joiner);
@@ -214,12 +228,32 @@
     }).join('');
   }
 
-  function renderConnectors(cat, cfgs, rscheds) {
-    const sel = $('conn-vendor');
-    if (sel.options.length === 0) {
-      sel.innerHTML = cat.map((c) => `<option value="${esc(c.vendor_id)}">${esc(c.display_name)}</option>`).join('');
+  const ROSTER_VENDOR_HINTS = {
+    pagerduty: { source: 'pagerduty-prod', api: 'https://api.pagerduty.com', secret: 'env://PAGERDUTY_API_TOKEN' },
+    incident_io: { source: 'incidentio-prod', api: 'https://api.incident.io', secret: 'env://INCIDENTIO_API_TOKEN' },
+    rootly: { source: 'rootly-prod', api: 'https://api.rootly.com', secret: 'env://ROOTLY_API_TOKEN' },
+    firehydrant: { source: 'firehydrant-prod', api: 'https://api.firehydrant.io', secret: 'env://FIREHYDRANT_API_TOKEN' },
+    servicenow: { source: 'servicenow-oncall-prod', api: 'https://instance.service-now.com', secret: 'env://SERVICENOW_API_TOKEN' },
+  };
+
+  function updateRosterVendorUI() {
+    const v = $('roster-vendor')?.value || 'pagerduty';
+    const hint = ROSTER_VENDOR_HINTS[v] || ROSTER_VENDOR_HINTS.pagerduty;
+    if ($('roster-source')) $('roster-source').placeholder = hint.source;
+    if ($('roster-api')) $('roster-api').placeholder = hint.api;
+    if ($('roster-secret')) $('roster-secret').placeholder = hint.secret;
+    const snowBox = $('servicenow-extra-fields');
+    if (snowBox) {
+      const isSnow = v === 'servicenow';
+      snowBox.classList.toggle('hidden', !isSnow);
+      ['snow-table', 'snow-sched-field', 'snow-user-field', 'snow-start-field', 'snow-end-field', 'snow-esc-table'].forEach((id) => {
+        if ($(id)) $(id).required = isSnow;
+      });
     }
-    $('connector-catalog').innerHTML = cat.map((c) => {
+  }
+
+  function renderCatalogCards(items) {
+    return items.map((c) => {
       let sigBadge = '<span class="badge badge-ok">idp_presence</span>';
       if (c.signal_class === 'privileged_vault_session') sigBadge = '<span class="badge badge-vault">privileged_vault_session</span>';
       else if (c.signal_class === 'oncall_roster') sigBadge = '<span class="badge badge-vault">oncall_roster</span>';
@@ -238,6 +272,43 @@
         <div class="muted" style="font-size:12px;">${esc(c.capability_notes)}</div>
       </div>`;
     }).join('');
+  }
+
+  function renderConnectors(cat, cfgs, rscheds) {
+    const idpPamCat = cat.filter((c) => c.signal_class !== 'oncall_roster');
+    const rosterCat = cat.filter((c) => c.signal_class === 'oncall_roster');
+
+    const sel = $('conn-vendor');
+    if (sel && sel.options.length === 0) {
+      sel.innerHTML = idpPamCat.map((c) => `<option value="${esc(c.vendor_id)}">${esc(c.display_name)}</option>`).join('');
+    }
+    const rsel = $('roster-vendor');
+    if (rsel && rsel.options.length === 0) {
+      rsel.innerHTML = rosterCat.map((c) => `<option value="${esc(c.vendor_id)}">${esc(c.display_name)}</option>`).join('');
+      updateRosterVendorUI();
+    }
+
+    $('connector-catalog').innerHTML = renderCatalogCards(idpPamCat);
+    if ($('roster-connector-catalog')) {
+      $('roster-connector-catalog').innerHTML = renderCatalogCards(rosterCat);
+    }
+
+    // Populate Tab 2 Staged On-Call Schedule dropdown
+    const delSchedSel = $('del-roster-schedule');
+    if (delSchedSel) {
+      const prev = delSchedSel.value;
+      if ((rscheds || []).length) {
+        delSchedSel.innerHTML = rscheds.map((s) => {
+          const val = `${s.source_id}||${s.schedule_id}`;
+          return `<option value="${esc(val)}">${esc(s.source_id)} / ${esc(s.schedule_id)} — ${esc(s.schedule_name)} (${esc(s.schedule_timezone)})</option>`;
+        }).join('');
+        if (prev && rscheds.some((s) => `${s.source_id}||${s.schedule_id}` === prev)) {
+          delSchedSel.value = prev;
+        }
+      } else {
+        delSchedSel.innerHTML = '<option value="">— Stage an on-call roster connector in Tab 3 first —</option>';
+      }
+    }
 
     const rtbl = $('tbl-roster-schedules');
     if (rtbl) {
@@ -249,8 +320,9 @@
             <td class="mono">${esc(s.schedule_timezone)}</td>
             <td><span class="badge ${s.status === 'bound' ? 'badge-ok' : 'badge-warn'}">${esc((s.status || 'staged').toUpperCase())}</span></td>
             <td class="mono muted">${esc(s.last_synced_at || '—')}</td>
+            <td><button class="btn" onclick="window.__bindSchedule('${esc(s.source_id)}','${esc(s.schedule_id)}')">Bind to Agent</button></td>
           </tr>`).join('')
-        : '<tr><td colspan="6" class="muted">No on-call schedules staged yet. Configure any roster connector (PagerDuty, incident.io, Rootly, FireHydrant, ServiceNow) above.</td></tr>';
+        : '<tr><td colspan="7" class="muted">No on-call schedules staged yet. Configure an on-call roster connector above (or click "Load ServiceNow Demo Config").</td></tr>';
     }
 
     $('tbl-connectors').innerHTML = cfgs.length
@@ -415,20 +487,100 @@
     } catch (err) { toast(err.message); }
   });
 
+  function syncDelegationModeUI() {
+    const isRoster = $('del-mode')?.value === 'roster';
+    $('del-human-row')?.classList.toggle('hidden', isRoster);
+    $('del-roster-row')?.classList.toggle('hidden', !isRoster);
+    if ($('del-human')) $('del-human').required = !isRoster;
+    if ($('del-class')) {
+      if (isRoster && $('del-class').value === 'standard-idp') $('del-class').value = 'oncall-idp';
+      if (!isRoster && ($('del-class').value === 'oncall-idp' || $('del-class').value === 'oncall-only')) $('del-class').value = 'standard-idp';
+    }
+  }
+  $('del-mode')?.addEventListener('change', syncDelegationModeUI);
+
   $('form-delegation').addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
+      const isRoster = $('del-mode')?.value === 'roster';
+      const payload = {
+        agent_id: $('del-agent').value,
+        standing_class_id: $('del-class').value,
+        entitlements: $('del-ent').value.split(',').map((s) => s.trim()).filter(Boolean),
+      };
+      if (isRoster) {
+        const val = $('del-roster-schedule')?.value || '';
+        const parts = val.split('||');
+        if (parts.length !== 2 || !parts[0] || !parts[1]) {
+          toast('Select a staged on-call schedule first (configure a roster connector in Tab 3)');
+          return;
+        }
+        payload.roster_source_id = parts[0];
+        payload.roster_schedule_id = parts[1];
+        payload.roster_position = $('del-roster-position')?.value || 'primary';
+      } else {
+        payload.human_id = $('del-human').value;
+      }
       await api('/v1/delegations', {
         method: 'POST',
-        body: JSON.stringify({
-          agent_id: $('del-agent').value,
-          human_id: $('del-human').value,
-          standing_class_id: $('del-class').value,
-          entitlements: $('del-ent').value.split(',').map((s) => s.trim()).filter(Boolean),
-        }),
+        body: JSON.stringify(payload),
       });
-      toast('Delegation bound');
+      toast(isRoster ? 'Roster-backed delegation bound' : 'Delegation bound');
       loadAll();
+    } catch (err) { toast(err.message); }
+  });
+
+  $('roster-vendor')?.addEventListener('change', updateRosterVendorUI);
+
+  $('btn-demo-servicenow')?.addEventListener('click', () => {
+    if ($('roster-vendor')) $('roster-vendor').value = 'servicenow';
+    updateRosterVendorUI();
+    $('roster-source').value = 'servicenow-oncall-demo';
+    $('roster-api').value = 'http://127.0.0.1:8080/v1/demo/mock-servicenow';
+    $('roster-secret').value = 'env://SERVICENOW_DEMO_TOKEN';
+    $('roster-poll').value = '60';
+    $('roster-reconcile').value = '300';
+    $('roster-ttl').value = '300';
+    $('snow-table').value = 'u_acme_oncall_roster';
+    $('snow-sched-field').value = 'u_rota_id';
+    $('snow-user-field').value = 'u_responder_email';
+    $('snow-start-field').value = 'u_shift_start_utc';
+    $('snow-end-field').value = 'u_shift_end_utc';
+    $('snow-esc-table').value = 'u_acme_oncall_escalation';
+    toast('Loaded ServiceNow On-Call demo config — click "Save & Sync On-Call Roster" to stage schedules');
+  });
+
+  $('form-roster-connector')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const vendorId = $('roster-vendor').value;
+      const body = {
+        vendor_id: vendorId,
+        source_id: $('roster-source').value,
+        enabled: true,
+        api_base_url: $('roster-api').value,
+        secret_ref: $('roster-secret').value,
+        poll_interval_seconds: parseInt($('roster-poll').value, 10) || 60,
+        reconcile_interval_seconds: parseInt($('roster-reconcile').value, 10) || 300,
+        heartbeat_ttl_seconds: parseInt($('roster-ttl').value, 10) || 300,
+      };
+      if (vendorId === 'servicenow') {
+        body.extra_config = {
+          table_name: $('snow-table').value.trim(),
+          schedule_field: $('snow-sched-field').value.trim(),
+          user_field: $('snow-user-field').value.trim(),
+          start_field: $('snow-start-field').value.trim(),
+          end_field: $('snow-end-field').value.trim(),
+          escalation_table: $('snow-esc-table').value.trim(),
+        };
+      }
+      await api('/v1/connectors', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      toast('On-call roster source saved — syncing schedules...');
+      loadAll();
+      setTimeout(loadAll, 600);
     } catch (err) { toast(err.message); }
   });
 
@@ -533,10 +685,25 @@
   };
   window.__prefillDelegation = (agentId, inputId) => {
     const email = ($(inputId)?.value || '').trim();
+    if ($('del-mode')) $('del-mode').value = 'human';
+    syncDelegationModeUI();
     $('del-agent').value = agentId;
     $('del-human').value = email;
     $('del-human').focus();
     toast('Prefilled agent & sponsor email — submit delegation to confirm');
+  };
+  window.__bindSchedule = (sourceId, scheduleId) => {
+    document.querySelectorAll('.nav-btn').forEach((b) => b.classList.remove('active'));
+    document.querySelectorAll('section[id^="tab-"]').forEach((s) => s.classList.add('hidden'));
+    const delBtn = document.querySelector('.nav-btn[data-tab="delegations"]');
+    if (delBtn) delBtn.classList.add('active');
+    $('tab-delegations')?.classList.remove('hidden');
+    if ($('del-mode')) $('del-mode').value = 'roster';
+    syncDelegationModeUI();
+    if ($('del-roster-schedule')) $('del-roster-schedule').value = `${sourceId}||${scheduleId}`;
+    if ($('del-class')) $('del-class').value = 'oncall-idp';
+    $('del-agent')?.focus();
+    toast(`Selected ${sourceId}/${scheduleId} with oncall-idp — enter Agent ID and submit`);
   };
   window.__delConn = async (id) => {
     await api(`/v1/connectors/${id}`, { method: 'DELETE' });
