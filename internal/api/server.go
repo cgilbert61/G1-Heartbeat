@@ -104,6 +104,7 @@ func (s *Server) routes() {
 	// Delegation Registry
 	s.mux.HandleFunc("GET /v1/agents", s.auth.RequireRoles(allRoles, s.handleListAgents))
 	s.mux.HandleFunc("POST /v1/agents", s.auth.RequireRoles(mutRoles, s.handleRegisterAgent))
+	s.mux.HandleFunc("PATCH /v1/agents/{id}/sponsor", s.auth.RequireRoles(mutRoles, s.handleUpdateAgentSponsor))
 	s.mux.HandleFunc("GET /v1/standing-classes", s.auth.RequireRoles(allRoles, s.handleListStandingClasses))
 	s.mux.HandleFunc("POST /v1/standing-classes", s.auth.RequireRoles(adminOnly, s.handleCreateStandingClass))
 	s.mux.HandleFunc("GET /v1/delegations", s.auth.RequireRoles(allRoles, s.handleListDelegations))
@@ -336,6 +337,24 @@ func (s *Server) handleRegisterAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, out)
+}
+
+func (s *Server) handleUpdateAgentSponsor(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		SponsorHint string `json:"sponsor_hint"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	p := auth.FromContext(r.Context())
+	out, err := s.reg.UpdateAgentSponsor(r.Context(), p.OperatorID, id, body.SponsorHint)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleListStandingClasses(w http.ResponseWriter, r *http.Request) {

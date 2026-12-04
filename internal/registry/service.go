@@ -267,6 +267,35 @@ func (s *Service) ReconcileMissingForSource(ctx context.Context, sourceID string
 	return len(missingList), len(suspendedList), affectedHumans, nil
 }
 
+// UpdateAgentSponsor associates or updates a validated sponsor email hint on an agent
+// (used by operators to assign a named human email to held staged agents).
+func (s *Service) UpdateAgentSponsor(ctx context.Context, actor, agentID, sponsorEmail string) (*Agent, error) {
+	email := validSponsorEmail(sponsorEmail)
+	if email == "" {
+		return nil, errors.New("a valid sponsor email address is required")
+	}
+	var updated Agent
+	err := s.store.Write(func(st *storage.StateSnapshot) error {
+		if err := storage.GetJSON(st.Agents, agentID, &updated); err != nil {
+			return fmt.Errorf("agent %q not found", agentID)
+		}
+		updated.SponsorHint = email
+		return storage.PutJSON(st.Agents, agentID, updated)
+	})
+	if err != nil {
+		return nil, err
+	}
+	_, _ = s.log.Append(ctx, evidence.Record{
+		EventType:   "agent.sponsor_updated",
+		Actor:       actor,
+		HumanID:     email,
+		AgentID:     agentID,
+		ConnectorID: updated.SourceID,
+		Payload:     map[string]any{"sponsor_hint": email},
+	})
+	return &updated, nil
+}
+
 // GetAgent fetches an agent by ID.
 func (s *Service) GetAgent(_ context.Context, agentID string) (*Agent, error) {
 	var a Agent

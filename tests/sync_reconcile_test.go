@@ -218,6 +218,29 @@ func TestAgentInventorySyncReconcileAndDemo(t *testing.T) {
 		t.Fatalf("expected 91 bound and 10 held (no email), got %+v", bindRes)
 	}
 
+	// Operator assigns an email to a held agent (entra-agent-010) via PATCH /v1/agents/{id}/sponsor
+	req, _ = http.NewRequest(http.MethodPatch, ts.URL+"/v1/agents/entra-agent-010/sponsor", strings.NewReader(`{"sponsor_hint":"shift.lead@contoso.example"}`))
+	req.Header.Set("Authorization", "Bearer admin-key")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("assign sponsor email failed: %v %v", resp, err)
+	}
+	resp.Body.Close()
+
+	// Re-running bulk bind now binds entra-agent-010 and leaves 9 held
+	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/v1/delegations/bind-staged", strings.NewReader(`{"standing_class_id":"standard-idp","entitlements":["read:tickets"]}`))
+	req.Header.Set("Authorization", "Bearer admin-key")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("second bulk bind failed: %v %v", resp, err)
+	}
+	bindRes.Bound, bindRes.HeldNoEmail = 0, 0
+	_ = json.NewDecoder(resp.Body).Decode(&bindRes)
+	resp.Body.Close()
+	if bindRes.Bound != 1 || bindRes.HeldNoEmail != 9 {
+		t.Fatalf("expected 1 newly bound and 9 still held, got %+v", bindRes)
+	}
+
 	// Reset Demo must clear all stores, connectors, heartbeats, grants, and counters cleanly
 	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/v1/demo/reset", nil)
 	req.Header.Set("Authorization", "Bearer admin-key")

@@ -128,6 +128,10 @@
   }
 
   function renderAgents(agents) {
+    // Do not clobber inline sponsor email input while operator is typing
+    if (document.activeElement && document.activeElement.id && document.activeElement.id.startsWith('sp-')) {
+      return;
+    }
     $('tbl-agents').innerHTML = agents.length
       ? agents.map((a) => {
           let stBadge = '<span class="badge badge-ok">ACTIVE</span>';
@@ -142,14 +146,21 @@
           const invClass = a.inventory_class === 'account_or_workload'
             ? '<span class="badge">account/workload (partial)</span>'
             : `<span class="badge">${esc(a.inventory_class || 'manual')}</span>`;
+          const inputId = 'sp-' + a.agent_id.replace(/[^a-zA-Z0-9_-]/g, '_');
+          const sponsorCell = a.status === 'staged'
+            ? `<div class="flex" style="gap:4px;flex-wrap:nowrap;">
+                <input id="${inputId}" type="email" class="mono" style="min-width:190px;padding:4px 7px;font-size:12px;" value="${esc(a.sponsor_hint || '')}" placeholder="assign@corp.example" />
+                <button class="btn" style="padding:4px 8px;" onclick="window.__saveSponsor('${esc(a.agent_id)}','${inputId}')">Save</button>
+              </div>`
+            : `<span class="mono">${esc(a.sponsor_hint || '—')}</span>`;
           const actionBtn = a.status === 'staged'
-            ? `<button class="btn btn-primary" onclick="window.__prefillDelegation('${esc(a.agent_id)}','${esc(a.sponsor_hint || '')}')">Confirm &amp; Bind</button>`
+            ? `<button class="btn btn-primary" onclick="window.__prefillDelegation('${esc(a.agent_id)}','${inputId}')">Confirm &amp; Bind</button>`
             : '—';
           return `<tr>
             <td class="mono">${esc(a.agent_id)}</td>
             <td>${esc(a.display_name)}</td>
             <td>${esc(a.source_id || 'manual')} ${invClass}</td>
-            <td class="mono">${esc(a.sponsor_hint || '—')}</td>
+            <td>${sponsorCell}</td>
             <td>${stBadge}</td>
             <td class="mono muted">${esc(a.last_synced_at || '—')}</td>
             <td>${actionBtn}</td>
@@ -476,11 +487,24 @@
     toast('Background inventory sync started');
     setTimeout(loadAll, 600);
   };
-  window.__prefillDelegation = (agentId, sponsorHint) => {
+  window.__saveSponsor = async (agentId, inputId) => {
+    const email = ($(inputId)?.value || '').trim();
+    try {
+      await api(`/v1/agents/${encodeURIComponent(agentId)}/sponsor`, {
+        method: 'PATCH',
+        body: JSON.stringify({ sponsor_hint: email }),
+      });
+      toast(`Assigned ${email} to ${agentId}`);
+      if (document.activeElement) document.activeElement.blur();
+      loadAll();
+    } catch (err) { toast(err.message); }
+  };
+  window.__prefillDelegation = (agentId, inputId) => {
+    const email = ($(inputId)?.value || '').trim();
     $('del-agent').value = agentId;
-    $('del-human').value = sponsorHint || '';
+    $('del-human').value = email;
     $('del-human').focus();
-    toast('Prefilled agent & sponsor hint — submit delegation to confirm');
+    toast('Prefilled agent & sponsor email — submit delegation to confirm');
   };
   window.__delConn = async (id) => {
     await api(`/v1/connectors/${id}`, { method: 'DELETE' });
