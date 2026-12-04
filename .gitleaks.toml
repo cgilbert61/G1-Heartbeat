@@ -1,0 +1,6 @@
+title = "G1 Heartbeat Gitleaks Configuration"
+
+[allowlist]
+description = "Allow test fixtures and placeholder env:// references"
+paths = ['''tests/.*_test\.go$''']
+regexes = ['''env://[A-Z0-9_]+''', '''g1-(admin|operator|auditor)-local''']

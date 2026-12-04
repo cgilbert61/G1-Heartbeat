@@ -1,0 +1,5 @@
+framework:
+  - kubernetes
+  - dockerfile
+  - helm
+soft-fail: false

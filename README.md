@@ -1,0 +1,117 @@
+<p align="center">
+  <img src="assets/g1_logo.jpg" alt="G1 Logo" width="110" />
+</p>
+
+# G1 Heartbeat — by G1163RT Security Labs
+
+[![CI](https://github.com/cgilbert61/G1-Heartbeat/actions/workflows/ci.yml/badge.svg)](https://github.com/cgilbert61/G1-Heartbeat/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Go](https://img.shields.io/badge/go-1.24%2B%20static%20binary-informational.svg)](go.mod)
+[![Sidecars](https://img.shields.io/badge/sidecars-0%20(single%20binary)-success.svg)](Dockerfile)
+[![Signals](https://img.shields.io/badge/OpenID-SSF%20%2F%20CAEP%20%2F%20RISC-blue.svg)](docs/connectors.md)
+[![UI Standard](https://img.shields.io/badge/UI-G1%20Institutional%20House-slate.svg)](docs/g1_ui_design_standard.md)
+[![Community Profile](https://img.shields.io/badge/community%20standards-100%25%20green-success.svg)](CONTRIBUTING.md)
+
+**A sponsor is a birth certificate. Heartbeat is a pulse (`v1.0.0`) — G1163RT Security Labs.**
+
+G1 Heartbeat is an open-source (Apache 2.0) agent authority management module written in Go as a **single static binary with zero sidecars**. It plugs into a customer's existing identity platform and binds every AI agent's authority to a named human whose presence signal — the **heartbeat** — must be fresh for authority to exist. Grants are minted per execution, single-use, and attenuated to the intersection of the human's entitlements and the requested scope. When the heartbeat stops (logoff, shift end, suspension, offboarding, revocation), no new grants mint and anything in flight dies immediately or within one TTL.
+
+1. **Delegation Registry (`internal/registry/`)** — Binds registered AI agents to distinct named humans under configurable standing classes; refuses self-delegation and standing agent authority.
+2. **Heartbeat Engine (`internal/heartbeat/` + `internal/ssf/` + `internal/connectors/`)** — Ingests OpenID SSF/CAEP push streams first, vendor webhooks second, and labelled polling/syslog as fallback across all 10 identity & PAM platforms (Phases 0–3). Enforces strict isolation between `idp_presence` and `privileged_vault_session`.
+3. **Grant Service (`internal/grants/`)** — Mints short-lived, single-use, scope-attenuated Ed25519 grants only while the bound human's heartbeat is fresh, with event-based death layered on top of clock expiry.
+4. **Fail-Closed Verifier (`pkg/verifier/`)** — Small zero-dependency Go library an agent runtime or gateway calls at the moment of the act: no fresh heartbeat, no valid grant, no act.
+5. **WORM Signed Evidence Log & Embedded G1 UI (`internal/evidence/` + `internal/ui/`)** — Append-only pure-Go WORM NDJSON ledger (SHA-256 hash-chained + Ed25519-signed, zero external dependencies) plus an embedded G1 Institutional Console (`//go:embed`) matching [docs/g1_ui_design_standard.md](docs/g1_ui_design_standard.md).
+
+---
+
+## Architectural Fences & Spec Invariants (Non-Negotiable)
+
+- **Signal Class Isolation**: The heartbeat is the named human's identity-platform presence and standing (`idp_presence`). A privileged-access vault session (`privileged_vault_session` — Idira (formerly CyberArk), Delinea, BeyondTrust) is a different signal class and is never silently substituted for `idp_presence`.
+- **Honest Signal Latency**: Push latencies (`2000ms` for Okta/SailPoint SSF/CAEP, `5000ms` for webhooks) are labelled **design targets** until measured by a benchmark. Polling figures stand as **poll-interval bounds**, and polling is always labelled polling.
+- **Dual-Copy Entitlement Intersection & TTL Policy**: At grant mint, G1 Heartbeat intersects **both** entitlement copies — the delegation's entitlements (registration ceiling) AND the heartbeat record's entitlements (live set) — plus standing class allowed scopes and requested scopes. Default grant TTL is **120 seconds** (COMBINE default); the **15-minute ceiling** (`900s`) is documented shift-change headroom claimed per standing class, never by habit.
+- **Zero-Dependency WAL-First Single-Node Store**: v1 is strictly **one node, single-writer** (no HA implied in Kubernetes or Helm manifests), backed by a zero-dependency pure-Go `storage.Backend` interface. The signed append-only NDJSON evidence log (`evidence.ndjson`) is the write-ahead source of truth; `state.json` is a snapshot rebuilt deterministically by replay after a crash.
+- **Overlapping Ed25519 Key Rotation**: G1 Heartbeat stores no customer credentials; its own Ed25519 signing keys are its only secret. Rotating keys (`POST /v1/keys/rotate`) publishes both the new active key and retired-verifying public keys at `GET /v1/public-keys` so in-flight grants and historical evidence log segments continue to verify until they age out.
+- **Non-Negotiable Authority Model & Nominative Naming**: No integration ships in a form where an agent holds standing authority of its own. Vendor names are used nominatively (*"Works with \<Vendor\>"*); no vendor logos ship in this repository.
+
+## Pre-Release Gates & v1.1 Roadmap
+
+- **Counsel & Naming Gates**: (1) Okta Integration Network distribution-terms clearance before public claim of Okta support, (2) AffirmedID patent freedom-to-operate review by counsel, (3) "G1 Heartbeat" trademark/naming check before going public. See [docs/connectors.md](docs/connectors.md).
+- **v1.1 Roadmap — Operator OIDC**: Local institutional accounts stand for v1; operator SSO/OIDC login against the customer's own identity provider is planned for v1.1.
+
+---
+
+## Repository Layout
+
+- `cmd/g1-heartbeat/` — Single static binary entrypoint (`serve`, `demo`, `verify-log`, `status`, `check-mode`)
+- `pkg/verifier/` — Public fail-closed Go Verifier library and HTTP middleware for agent runtimes & gateways
+- `internal/registry/` — Delegation registry, agent registration, and standing classes
+- `internal/heartbeat/` — Per-human freshness engine, `SignalClass` isolation, and TTL expiration sweeper
+- `internal/ssf/` — OpenID Shared Signals Framework (SSF 1.0) / CAEP / RISC Security Event Token (RFC 8417) receiver
+- `internal/connectors/` — All 10 vendor connectors (Phases 0–3: Okta, SailPoint, Entra ID, Ping, Saviynt, IBM Verify, Oracle OCI IAM, Idira (formerly CyberArk), Delinea, BeyondTrust)
+- `internal/grants/` — Per-execution, single-use, scope-attenuated Ed25519 grant minting & event-based death
+- `internal/evidence/` — WORM SQLite append-only hash-chained & Ed25519-signed evidence log + NDJSON/SIEM sinks
+- `internal/auth/` & `internal/api/` — Operator RBAC (`admin`, `operator`, `auditor`) and REST/Prometheus HTTP server
+- `internal/ui/` — Embedded G1 Institutional Console (`//go:embed`, Light + WCAG 2.1 AA Dark mode)
+- `schemas/` — Draft 2020-12 JSON Schemas (`grant.schema.json`, `evidence_record.schema.json`) and `CHANGELOG.md`
+- `tests/` & `benchmarks/` — Three-Question Acceptance Test, 10-vendor contract tests, RBAC/WORM security tests, and Go benchmarks
+- `deploy/helm/g1-heartbeat/` & `k8s/` & `Dockerfile` — Single-binary container, Kubernetes, and Helm manifests
+- `docs/` — [G1 Institutional UI Design Standard](docs/g1_ui_design_standard.md) and [10-Vendor Connector & Legal-Gate Matrix](docs/connectors.md)
+
+---
+
+## Quickstart (Single Static Binary)
+
+### 1. Build the Single Static Binary (`CGO_ENABLED=0`)
+
+```bash
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/g1-heartbeat ./cmd/g1-heartbeat
+```
+
+### 2. Run the Reproducible Three-Question Acceptance Demo
+
+```bash
+./bin/g1-heartbeat demo
+```
+
+### 3. Run the Full Test & Acceptance Suite
+
+```bash
+go vet ./...
+go test -v -race ./...
+go test -v -run TestThreeQuestionAcceptance ./tests/...
+```
+
+### 4. Launch the Server & Embedded G1 Console (`http://localhost:8080`)
+
+```bash
+./bin/g1-heartbeat serve --addr :8080
+```
+
+### 5. One-Click Docker Installers
+
+- **Windows**: `install.bat`
+- **Linux / macOS**: `chmod +x install.sh && ./install.sh`
+
+---
+
+## Operator Authentication & Default Local Accounts
+
+All sensitive `/v1/*` operational, configuration, and audit export endpoints enforce `401 Unauthorized` / `403 Forbidden` via session cookies or Bearer API keys (`G1_ADMIN_API_KEY`, `G1_OPERATOR_API_KEY`).
+
+| Operator ID | Email | Role | Default Local Password | Scope |
+| :--- | :--- | :--- | :--- | :--- |
+| **`admin`** | `admin@g1163rt.ai` | `admin` | `g1-admin-local` (override via `G1_ADMIN_PASSWORD`) | Full configuration, standing classes, connectors, sinks |
+| **`operator1`** | `ops@g1163rt.ai` | `operator` | `g1-operator-local` (override via `G1_OPERATOR_PASSWORD`) | Agents, delegations, grant mint/revoke, emergency kill |
+| **`auditor1`** | `auditor@g1163rt.ai` | `auditor` | `g1-auditor-local` (override via `G1_AUDITOR_PASSWORD`) | Read-only telemetry, evidence log & chain verification (`403` on mutations) |
+
+---
+
+## License & Community Standards
+
+Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE).
+
+- **[Contributing Guidelines](CONTRIBUTING.md)**
+- **[Code of Conduct](CODE_OF_CONDUCT.md)**
+- **[Security Policy](SECURITY.md)**
+- **[G1 Institutional UI Design Standard](docs/g1_ui_design_standard.md)**
+- **[Supported Vendors & Legal Gates](docs/connectors.md)**

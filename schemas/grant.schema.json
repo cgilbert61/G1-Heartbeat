@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://g1163rt.ai/schemas/g1-heartbeat/grant.schema.json",
+  "title": "G1 Heartbeat Per-Execution Grant",
+  "type": "object",
+  "required": ["grant_id", "delegation_id", "agent_id", "human_id", "attenuated_scopes", "signal_class", "source_id", "issued_at", "expires_at", "status"],
+  "properties": {
+    "grant_id": { "type": "string", "pattern": "^grt_[a-f0-9]+$" },
+    "delegation_id": { "type": "string" },
+    "agent_id": { "type": "string" },
+    "human_id": { "type": "string" },
+    "attenuated_scopes": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+    "signal_class": { "type": "string", "enum": ["idp_presence", "privileged_vault_session"] },
+    "source_id": { "type": "string" },
+    "issued_at": { "type": "string", "format": "date-time" },
+    "expires_at": { "type": "string", "format": "date-time" },
+    "status": { "type": "string", "enum": ["active", "consumed_success", "consumed_failure", "revoked", "died_heartbeat_loss", "died_expired"] },
+    "death_reason": { "type": "string" },
+    "died_at": { "type": "string" }
+  },
+  "additionalProperties": true
+}

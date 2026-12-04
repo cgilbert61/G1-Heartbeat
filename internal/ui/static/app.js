@@ -1,0 +1,478 @@
+(function () {
+  const $ = (id) => document.getElementById(id);
+  let activeTab = 'heartbeats';
+  let catalog = [];
+
+  function toast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.remove('hidden');
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.add('hidden'), 3200);
+  }
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+      ...opts,
+    });
+    if (res.status === 401) {
+      $('login-modal').classList.remove('hidden');
+      throw new Error('Authentication required');
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
+    return data;
+  }
+
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function updateThemeBtn() {
+    const isDark = document.documentElement.classList.contains('dark');
+    $('btn-theme').textContent = isDark ? 'Light' : 'Dark';
+  }
+
+  $('btn-theme').addEventListener('click', () => {
+    const next = !document.documentElement.classList.contains('dark');
+    document.documentElement.classList.toggle('dark', next);
+    document.documentElement.dataset.theme = next ? 'dark' : 'light';
+    document.documentElement.style.colorScheme = next ? 'dark' : 'light';
+    try { localStorage.setItem('g1_heartbeat_theme', next ? 'dark' : 'light'); } catch (_) {}
+    updateThemeBtn();
+  });
+  updateThemeBtn();
+
+  document.querySelectorAll('.nav-tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeTab = btn.dataset.tab;
+      document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b === btn));
+      ['heartbeats', 'delegations', 'connectors', 'grants', 'evidence'].forEach((t) => {
+        $('tab-' + t).classList.toggle('hidden', t !== activeTab);
+      });
+    });
+  });
+
+  async function loadAll() {
+    try {
+      const me = await api('/v1/auth/me');
+      $('pill-user').textContent = `${me.email} (${me.role})`;
+      $('login-modal').classList.add('hidden');
+
+      const [ov, hbs, ags, dels, cls, cat, conns, grs, evs, sinks] = await Promise.all([
+        api('/v1/overview'),
+        api('/v1/heartbeats'),
+        api('/v1/agents'),
+        api('/v1/delegations'),
+        api('/v1/standing-classes'),
+        api('/v1/connectors/catalog'),
+        api('/v1/connectors'),
+        api('/v1/grants'),
+        api('/v1/evidence?limit=100'),
+        api('/v1/evidence/destinations'),
+      ]);
+
+      // KPIs & utility bar
+      $('kpi-fresh').innerHTML = `${ov.fresh_heartbeats} <span class="kpi-sub">/ ${ov.total_heartbeats} tracked</span>`;
+      $('kpi-grants').innerHTML = `${ov.active_grants} <span class="kpi-sub">active</span>`;
+      $('kpi-connectors').innerHTML = `${ov.configured_connectors} <span class="kpi-sub">/ ${ov.catalog_connectors} catalog</span>`;
+      $('kpi-evidence').innerHTML = `${ov.evidence_total} <span class="kpi-sub">${ov.evidence_valid ? 'verified' : 'TAMPERED'}</span>`;
+      $('pill-key').textContent = `Key: ${ov.key_id}`;
+      $('pill-sinks').textContent = `Evidence Sinks: ${ov.active_sinks} Active`;
+      $('pill-deaths').textContent = `Authority Deaths: ${ov.authority_deaths}`;
+      $('status-pill').innerHTML = `<span class="dot dot-ok"></span> OPERATIONAL · ${ov.active_grants} Active Grants`;
+
+      $('cnt-hb').textContent = (hbs.heartbeats || []).length;
+      $('cnt-del').textContent = (dels.delegations || []).length;
+      $('cnt-conn').textContent = (cat.catalog || []).length;
+      $('cnt-gr').textContent = (grs.grants || []).length;
+      $('cnt-ev').textContent = (evs.records || []).length;
+
+      renderHeartbeats(hbs.heartbeats || []);
+      renderAgents(ags.agents || []);
+      renderDelegations(dels.delegations || [], cls.standing_classes || []);
+      catalog = cat.catalog || [];
+      renderConnectors(catalog, conns.connectors || []);
+      renderGrants(grs.grants || []);
+      renderEvidence(evs.records || [], sinks.destinations || []);
+    } catch (e) {
+      if (e.message !== 'Authentication required') toast(e.message);
+    }
+  }
+
+  function renderHeartbeats(list) {
+    $('tbl-heartbeats').innerHTML = list.length
+      ? list.map((h) => {
+          const sigBadge = h.signal_class === 'privileged_vault_session'
+            ? '<span class="badge badge-vault">privileged_vault_session</span>'
+            : '<span class="badge badge-ok">idp_presence</span>';
+          const pollBadge = h.is_polling
+            ? `<span class="badge badge-warn">POLLING · ${h.published_latency_ms}ms</span>`
+            : `<span class="badge">${esc(h.transport_mode)} · ${h.published_latency_ms}ms</span>`;
+          const stBadge = h.status === 'fresh'
+            ? '<span class="badge badge-ok">FRESH</span>'
+            : `<span class="badge badge-err">${esc(h.status.toUpperCase())}</span>`;
+          return `<tr>
+            <td class="mono">${esc(h.human_id)}</td>
+            <td>${esc(h.source_id)} <span class="muted">(${esc(h.vendor_id)})</span></td>
+            <td>${sigBadge}</td>
+            <td>${pollBadge}</td>
+            <td>${stBadge}</td>
+            <td class="mono tabular-nums">${h.remaining_seconds}s</td>
+            <td class="mono muted">${esc(h.last_event_kind)}</td>
+          </tr>`;
+        }).join('')
+      : '<tr><td colspan="7" class="muted">No heartbeats recorded yet. Ingest a signal below or configure a connector.</td></tr>';
+  }
+
+  function renderAgents(agents) {
+    $('tbl-agents').innerHTML = agents.length
+      ? agents.map((a) => {
+          let stBadge = '<span class="badge badge-ok">ACTIVE</span>';
+          if (a.status === 'staged') stBadge = '<span class="badge badge-warn">STAGED (ZERO AUTHORITY)</span>';
+          else if (a.status === 'missing_at_source') stBadge = '<span class="badge badge-err">MISSING AT SOURCE</span>';
+          else if (a.status === 'revoked') stBadge = '<span class="badge badge-err">REVOKED</span>';
+
+          const invClass = a.inventory_class === 'account_or_workload'
+            ? '<span class="badge">account/workload (partial)</span>'
+            : `<span class="badge">${esc(a.inventory_class || 'manual')}</span>`;
+          const actionBtn = a.status === 'staged'
+            ? `<button class="btn btn-primary" onclick="window.__prefillDelegation('${esc(a.agent_id)}','${esc(a.sponsor_hint || '')}')">Confirm &amp; Bind</button>`
+            : '—';
+          return `<tr>
+            <td class="mono">${esc(a.agent_id)}</td>
+            <td>${esc(a.display_name)}</td>
+            <td>${esc(a.source_id || 'manual')} ${invClass}</td>
+            <td class="mono">${esc(a.sponsor_hint || '—')}</td>
+            <td>${stBadge}</td>
+            <td class="mono muted">${esc(a.last_synced_at || '—')}</td>
+            <td>${actionBtn}</td>
+          </tr>`;
+        }).join('')
+      : '<tr><td colspan="7" class="muted">No agents in catalog. Configure a connector to sync or register manually above.</td></tr>';
+  }
+
+  function renderDelegations(dels, classes) {
+    $('tbl-delegations').innerHTML = dels.length
+      ? dels.map((d) => {
+          let stBadge = '<span class="badge badge-ok">ACTIVE</span>';
+          if (d.status === 'suspended_source_missing') stBadge = '<span class="badge badge-warn">SUSPENDED (SOURCE MISSING)</span>';
+          else if (d.status !== 'active') stBadge = `<span class="badge badge-err">${esc(d.status.toUpperCase())}</span>`;
+          return `<tr>
+            <td class="mono">${esc(d.delegation_id)}</td>
+            <td class="mono">${esc(d.agent_id)}</td>
+            <td class="mono">${esc(d.human_id)}</td>
+            <td><span class="badge">${esc(d.standing_class_id)}</span></td>
+            <td class="mono">${esc((d.entitlements || []).join(', '))}</td>
+            <td>${stBadge}</td>
+            <td>${d.status === 'active' ? `<button class="btn btn-danger" onclick="window.__revokeDel('${esc(d.delegation_id)}')">Revoke</button>` : '—'}</td>
+          </tr>`;
+        }).join('')
+      : '<tr><td colspan="7" class="muted">No delegations registered.</td></tr>';
+
+    $('tbl-classes').innerHTML = classes.map((c) => `<tr>
+      <td class="mono">${esc(c.class_id)}</td>
+      <td>${esc(c.name)}</td>
+      <td class="mono tabular-nums">${c.heartbeat_ttl_seconds}s</td>
+      <td class="mono tabular-nums">${c.max_grant_ttl_seconds}s</td>
+      <td>${(c.required_signal_classes || []).map((s) => `<span class="badge ${s === 'idp_presence' ? 'badge-ok' : 'badge-vault'}">${esc(s)}</span>`).join(' ')}</td>
+      <td class="mono">${esc((c.allowed_scopes || []).join(', '))}</td>
+    </tr>`).join('');
+  }
+
+  function renderConnectors(cat, cfgs) {
+    const sel = $('conn-vendor');
+    if (sel.options.length === 0) {
+      sel.innerHTML = cat.map((c) => `<option value="${esc(c.vendor_id)}">${esc(c.display_name)}</option>`).join('');
+    }
+    $('connector-catalog').innerHTML = cat.map((c) => {
+      const sigBadge = c.signal_class === 'privileged_vault_session'
+        ? '<span class="badge badge-vault">privileged_vault_session</span>'
+        : '<span class="badge badge-ok">idp_presence</span>';
+      const modeBadge = c.is_polling
+        ? '<span class="badge badge-warn">POLLING</span>'
+        : `<span class="badge">${esc(c.transport_mode)} · ${c.published_latency_ms}ms (${c.latency_basis === 'design_target' ? 'design target' : 'measured'})</span>`;
+      const invCls = c.agent_inventory === 'full' ? 'badge-ok' : (c.agent_inventory === 'partial' ? 'badge-warn' : '');
+      const invBadge = `<span class="badge ${invCls}">inventory: ${esc(c.agent_inventory)}</span>`;
+      return `<div class="card" style="margin-bottom:0;">
+        <div class="flex" style="justify-content:space-between;margin-bottom:6px;">
+          <strong>${esc(c.display_name)}</strong>
+          ${invBadge}
+        </div>
+        <div class="flex" style="margin-bottom:8px;">${sigBadge} ${modeBadge}</div>
+        <div class="muted" style="font-size:12px;">${esc(c.capability_notes)}</div>
+      </div>`;
+    }).join('');
+
+    $('tbl-connectors').innerHTML = cfgs.length
+      ? cfgs.map((c) => {
+          const st = c.sync_status || { state: 'idle' };
+          let syncBadge = `<span class="badge">${esc(st.state.toUpperCase())}</span>`;
+          if (st.state === 'running') syncBadge = `<span class="badge badge-warn">SYNCING · ${st.pages_fetched}p / ${st.agents_seen} seen</span>`;
+          else if (st.state === 'succeeded') syncBadge = `<span class="badge badge-ok">SYNCED · ${st.agents_seen} seen (+${st.staged_added} staged)</span>`;
+          else if (st.state === 'stale' || st.is_stale) syncBadge = `<span class="badge badge-warn">STALE</span>`;
+          else if (st.state === 'failed') syncBadge = `<span class="badge badge-err">FAILED: ${esc(st.last_error || 'error')}</span>`;
+          else if (st.state === 'unsupported') syncBadge = `<span class="badge">MANUAL CATALOG</span>`;
+          const lastOk = st.last_success_at ? `<div class="mono muted" style="font-size:11px;margin-top:3px;">Last ok: ${esc(st.last_success_at)}</div>` : '';
+          const syncBtn = st.state !== 'unsupported'
+            ? `<button class="btn" onclick="window.__syncConn('${esc(c.source_id)}')">Sync Now</button> `
+            : '';
+          return `<tr>
+            <td class="mono">${esc(c.source_id)}</td>
+            <td>${esc(c.vendor_id)}</td>
+            <td class="mono">${esc(c.issuer_url || c.api_base_url || '—')}</td>
+            <td class="mono tabular-nums">${c.reconcile_interval_seconds || 300}s / ${c.heartbeat_ttl_seconds}s</td>
+            <td>${syncBadge}${lastOk}</td>
+            <td>${c.secret_configured ? '<span class="badge badge-ok">env:// configured (write-only)</span>' : '<span class="muted">none</span>'}</td>
+            <td>${syncBtn}<button class="btn btn-danger" onclick="window.__delConn('${esc(c.source_id)}')">Remove</button></td>
+          </tr>`;
+        }).join('')
+      : '<tr><td colspan="7" class="muted">No connector sources configured yet.</td></tr>';
+  }
+
+  function renderGrants(grs) {
+    $('tbl-grants').innerHTML = grs.length
+      ? grs.map((g) => {
+          let cls = 'badge-err';
+          if (g.status === 'active') cls = 'badge-ok';
+          else if (g.status.startsWith('consumed')) cls = 'badge';
+          return `<tr>
+            <td class="mono">${esc(g.grant_id)}</td>
+            <td class="mono">${esc(g.human_id)}</td>
+            <td class="mono">${esc(g.agent_id)}</td>
+            <td class="mono">${esc((g.attenuated_scopes || []).join(', '))}</td>
+            <td><span class="badge ${g.signal_class === 'idp_presence' ? 'badge-ok' : 'badge-vault'}">${esc(g.signal_class)}</span></td>
+            <td><span class="badge ${cls}">${esc(g.status)}</span> <span class="muted">${esc(g.death_reason || '')}</span></td>
+            <td class="mono tabular-nums">${esc(g.expires_at)}</td>
+            <td>${g.status === 'active' ? `<button class="btn btn-danger" onclick="window.__revokeGrant('${esc(g.grant_id)}')">Revoke</button>` : '—'}</td>
+          </tr>`;
+        }).join('')
+      : '<tr><td colspan="8" class="muted">No grants minted yet.</td></tr>';
+  }
+
+  function renderEvidence(recs, sinks) {
+    $('tbl-evidence').innerHTML = recs.length
+      ? recs.map((r) => `<tr>
+          <td class="mono tabular-nums">#${r.seq}</td>
+          <td class="mono tabular-nums">${esc(r.timestamp)}</td>
+          <td><span class="badge ${r.event_type.includes('died') || r.event_type.includes('refused') || r.event_type.includes('revoked') ? 'badge-err' : 'badge-ok'}">${esc(r.event_type)}</span></td>
+          <td class="mono">${esc(r.human_id || '—')} / ${esc(r.agent_id || '—')}</td>
+          <td class="mono">${esc(r.grant_id || r.connector_id || '—')}</td>
+          <td class="mono muted" style="font-size:11px;">${esc((r.entry_hash || '').slice(0, 16))}… · sig:${esc((r.signature || '').slice(0, 12))}…</td>
+        </tr>`).join('')
+      : '<tr><td colspan="6" class="muted">Evidence log is empty.</td></tr>';
+
+    $('tbl-sinks').innerHTML = sinks.length
+      ? sinks.map((s) => `<tr>
+          <td>${esc(s.name)}</td>
+          <td class="mono">${esc(s.dest_type)}</td>
+          <td class="mono">${esc(s.target)}</td>
+          <td class="mono tabular-nums">${s.sent_count} / ${s.failed_count}</td>
+          <td><button class="btn btn-danger" onclick="window.__delSink('${esc(s.dest_id)}')">Remove</button></td>
+        </tr>`).join('')
+      : '<tr><td colspan="5" class="muted">No external evidence destinations configured.</td></tr>';
+  }
+
+  // Event Handlers
+  $('form-login').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/v1/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ identifier: $('login-id').value, password: $('login-pw').value }),
+      });
+      toast('Signed in');
+      loadAll();
+    } catch (err) { toast(err.message); }
+  });
+
+  $('btn-logout').addEventListener('click', async () => {
+    await fetch('/v1/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    $('login-modal').classList.remove('hidden');
+  });
+
+  $('btn-refresh').addEventListener('click', loadAll);
+
+  $('btn-demo-import').addEventListener('click', async () => {
+    try {
+      await api('/v1/demo/import-entra', { method: 'POST' });
+      toast('Importing 100 Entra ID agents (5 pages)...');
+      // Switch to Delegations/Agent Catalog tab or refresh quickly so progress & staged agents appear
+      setTimeout(loadAll, 350);
+      setTimeout(loadAll, 1200);
+    } catch (err) { toast(err.message); }
+  });
+
+  $('btn-demo-reset').addEventListener('click', async () => {
+    try {
+      const res = await api('/v1/demo/reset', { method: 'POST' });
+      toast(`Demo reset: removed ${res.removed_agents} agents, ${res.removed_delegations} delegations`);
+      loadAll();
+    } catch (err) { toast(err.message); }
+  });
+
+  $('btn-kill-all').addEventListener('click', async () => {
+    try {
+      const res = await api('/v1/grants/kill-all', { method: 'POST' });
+      toast(`Emergency freeze: ${res.killed_grants} active grant(s) killed`);
+      loadAll();
+    } catch (err) { toast(err.message); }
+  });
+
+  $('form-signal').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/v1/heartbeats/ingest', {
+        method: 'POST',
+        body: JSON.stringify({
+          human_id: $('sig-human').value,
+          source_id: $('sig-source').value,
+          vendor_id: 'manual',
+          signal_class: $('sig-class').value,
+          transport_mode: 'ssf_caep_push',
+          published_latency_ms: 500,
+          event_kind: $('sig-kind').value,
+          ttl_seconds: parseInt($('sig-ttl').value, 10) || 180,
+        }),
+      });
+      toast('Signal ingested');
+      loadAll();
+    } catch (err) { toast(err.message); }
+  });
+
+  $('form-agent').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/v1/agents', {
+        method: 'POST',
+        body: JSON.stringify({ agent_id: $('ag-id').value, display_name: $('ag-name').value }),
+      });
+      toast('Agent registered');
+      loadAll();
+    } catch (err) { toast(err.message); }
+  });
+
+  $('form-delegation').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/v1/delegations', {
+        method: 'POST',
+        body: JSON.stringify({
+          agent_id: $('del-agent').value,
+          human_id: $('del-human').value,
+          standing_class_id: $('del-class').value,
+          entitlements: $('del-ent').value.split(',').map((s) => s.trim()).filter(Boolean),
+        }),
+      });
+      toast('Delegation bound');
+      loadAll();
+    } catch (err) { toast(err.message); }
+  });
+
+  $('form-connector').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/v1/connectors', {
+        method: 'POST',
+        body: JSON.stringify({
+          vendor_id: $('conn-vendor').value,
+          source_id: $('conn-source').value,
+          enabled: true,
+          issuer_url: $('conn-issuer').value,
+          api_base_url: $('conn-api').value,
+          secret_ref: $('conn-secret').value,
+          poll_interval_seconds: parseInt($('conn-poll').value, 10) || 60,
+          reconcile_interval_seconds: parseInt($('conn-reconcile').value, 10) || 300,
+          heartbeat_ttl_seconds: parseInt($('conn-ttl').value, 10) || 300,
+        }),
+      });
+      toast('Connector source saved');
+      loadAll();
+    } catch (err) { toast(err.message); }
+  });
+
+  $('form-mint').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const g = await api('/v1/grants/mint', {
+        method: 'POST',
+        body: JSON.stringify({
+          delegation_id: $('gr-del').value,
+          agent_id: $('gr-agent').value,
+          requested_scopes: $('gr-scopes').value.split(',').map((s) => s.trim()).filter(Boolean),
+          ttl_seconds: parseInt($('gr-ttl').value, 10) || 120,
+        }),
+      });
+      const box = $('mint-result');
+      box.className = 'badge badge-ok mono';
+      box.style.display = 'block';
+      box.style.wordBreak = 'break-all';
+      box.textContent = `Minted ${g.grant_id} · Token: ${g.token}`;
+      toast('Grant minted');
+      loadAll();
+    } catch (err) { toast(err.message); }
+  });
+
+  $('btn-verify-chain').addEventListener('click', async () => {
+    try {
+      const rep = await api('/v1/evidence/verify');
+      const b = $('verify-banner');
+      b.className = rep.valid ? 'badge badge-ok' : 'badge badge-err';
+      b.style.display = 'inline-flex';
+      b.textContent = rep.valid
+        ? `CHAIN VERIFIED: ${rep.total_records} records intact (Key ${rep.key_id}, Head ${rep.last_entry_hash.slice(0, 16)}...)`
+        : `TAMPER DETECTED at seq #${rep.failed_seq}: ${rep.failure_reason}`;
+    } catch (err) { toast(err.message); }
+  });
+
+  $('form-sink').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/v1/evidence/destinations', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: $('sink-name').value,
+          dest_type: $('sink-type').value,
+          target: $('sink-target').value,
+          secret_ref: $('sink-secret').value,
+          enabled: true,
+        }),
+      });
+      toast('Evidence destination added');
+      loadAll();
+    } catch (err) { toast(err.message); }
+  });
+
+  window.__revokeDel = async (id) => {
+    await api(`/v1/delegations/${id}/revoke`, { method: 'POST', body: '{}' });
+    toast('Delegation revoked'); loadAll();
+  };
+  window.__revokeGrant = async (id) => {
+    await api(`/v1/grants/${id}/revoke`, { method: 'POST' });
+    toast('Grant revoked'); loadAll();
+  };
+  window.__syncConn = async (id) => {
+    await api(`/v1/connectors/${id}/sync`, { method: 'POST' });
+    toast('Background inventory sync started');
+    setTimeout(loadAll, 600);
+  };
+  window.__prefillDelegation = (agentId, sponsorHint) => {
+    $('del-agent').value = agentId;
+    $('del-human').value = sponsorHint || '';
+    $('del-human').focus();
+    toast('Prefilled agent & sponsor hint — submit delegation to confirm');
+  };
+  window.__delConn = async (id) => {
+    await api(`/v1/connectors/${id}`, { method: 'DELETE' });
+    toast('Connector removed'); loadAll();
+  };
+  window.__delSink = async (id) => {
+    await api(`/v1/evidence/destinations/${id}`, { method: 'DELETE' });
+    toast('Destination removed'); loadAll();
+  };
+
+  loadAll();
+  setInterval(loadAll, 8000);
+})();

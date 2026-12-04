@@ -1,0 +1,35 @@
+services:
+  g1-heartbeat:
+    build: .
+    container_name: g1-heartbeat
+    profiles: ["core"]
+    ports:
+      - "8080:8080"
+    environment:
+      G1_LISTEN_ADDR: ":8080"
+      G1_DB_PATH: "/data/g1-heartbeat.db"
+      G1_SIGNING_KEY_PATH: "/data/signing-key.pem"
+      G1_PROFILE: "core"
+      G1_ENABLE_DEMO_BOOTSTRAP: "false"
+    volumes:
+      - g1_heartbeat_data:/data
+    restart: unless-stopped
+
+  g1-heartbeat-demo:
+    build: .
+    container_name: g1-heartbeat-demo
+    profiles: ["demo"]
+    ports:
+      - "8080:8080"
+    environment:
+      G1_LISTEN_ADDR: ":8080"
+      G1_DB_PATH: "/data/g1-heartbeat-demo.db"
+      G1_SIGNING_KEY_PATH: "/data/signing-key-demo.pem"
+      G1_PROFILE: "demo"
+      G1_ENABLE_DEMO_BOOTSTRAP: "true"
+    volumes:
+      - g1_heartbeat_demo:/data
+
+volumes:
+  g1_heartbeat_data:
+  g1_heartbeat_demo:

@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "g1-heartbeat-sdk"
+version = "1.0.0"
+description = "Standalone Python Client SDK & Operator CLI for G1 Heartbeat (G1163RT Security Labs, Apache-2.0)"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+g1-heartbeat-cli = "g1_heartbeat_sdk.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["g1_heartbeat_sdk*"]

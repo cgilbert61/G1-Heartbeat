@@ -1,0 +1,530 @@
+package registry
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/cgilbert61/G1-Heartbeat/internal/evidence"
+	"github.com/cgilbert61/G1-Heartbeat/internal/storage"
+)
+
+const (
+	SignalClassIdPPresence     = "idp_presence"
+	SignalClassPrivilegedVault = "privileged_vault_session"
+	// DefaultGrantTTLSeconds matches COMBINE defaults (120 seconds).
+	DefaultGrantTTLSeconds = 120
+	// MaxAllowedGrantTTLSeconds (15 minutes) is shift-change headroom — claimed
+	// explicitly per standing class when justified, never by habit.
+	MaxAllowedGrantTTLSeconds = 900
+)
+
+// Agent represents a registered or staged AI agent runtime/principal.
+// Agents synced from vendor connectors land in "staged" status with zero authority
+// until an operator confirms them by recording a delegation.
+type Agent struct {
+	AgentID        string `json:"agent_id"`
+	DisplayName    string `json:"display_name"`
+	PublicKeyPEM   string `json:"public_key_pem,omitempty"`
+	Status         string `json:"status"` // "staged" | "active" | "missing_at_source" | "revoked"
+	SourceID       string `json:"source_id,omitempty"`
+	VendorID       string `json:"vendor_id,omitempty"`
+	InventoryClass string `json:"inventory_class,omitempty"` // "agent" | "account_or_workload" | "manual"
+	SponsorHint    string `json:"sponsor_hint,omitempty"`    // Pre-fills delegation form as a hint; never binds automatically
+	LastSyncedAt   string `json:"last_synced_at,omitempty"`
+	CreatedAt      string `json:"created_at"`
+}
+
+// StandingClass defines TTLs, required signal classes, and allowed scopes for delegations.
+type StandingClass struct {
+	ClassID               string   `json:"class_id"`
+	Name                  string   `json:"name"`
+	Description           string   `json:"description,omitempty"`
+	HeartbeatTTLSeconds   int      `json:"heartbeat_ttl_seconds"`
+	MaxGrantTTLSeconds    int      `json:"max_grant_ttl_seconds"`
+	RequiredSignalClasses []string `json:"required_signal_classes"`
+	AllowedScopes         []string `json:"allowed_scopes"`
+	CreatedAt             string   `json:"created_at"`
+}
+
+// Delegation binds a registered AI agent to a distinct named human under a standing class.
+type Delegation struct {
+	DelegationID     string   `json:"delegation_id"`
+	AgentID          string   `json:"agent_id"`
+	HumanID          string   `json:"human_id"`
+	HumanDisplayName string   `json:"human_display_name,omitempty"`
+	StandingClassID  string   `json:"standing_class_id"`
+	Entitlements     []string `json:"entitlements"`
+	Status           string   `json:"status"` // "active" | "revoked"
+	CreatedAt        string   `json:"created_at"`
+	RevokedAt        string   `json:"revoked_at,omitempty"`
+}
+
+// Service manages agents, standing classes, and delegations.
+type Service struct {
+	store storage.Backend
+	log   *evidence.Logger
+}
+
+// NewService creates a new Delegation Registry service.
+func NewService(store storage.Backend, log *evidence.Logger) *Service {
+	return &Service{store: store, log: log}
+}
+
+// EnsureDefaultStandingClass seeds the standard "standard-idp" standing class if none exist.
+// Uses COMBINE default grant TTL (120s); 15m ceiling is shift-change headroom claimed per class, never by habit.
+func (s *Service) EnsureDefaultStandingClass(ctx context.Context) error {
+	hasAny := false
+	_ = s.store.Read(func(st *storage.StateSnapshot) error {
+		hasAny = len(st.StandingClasses) > 0
+		return nil
+	})
+	if hasAny {
+		return nil
+	}
+	_, err := s.CreateStandingClass(ctx, "system", StandingClass{
+		ClassID:               "standard-idp",
+		Name:                  "Standard IdP Presence",
+		Description:           "Requires fresh identity-platform presence (idp_presence). Default 120s grant TTL (COMBINE default); 15m ceiling is shift-change headroom claimed per class, never by habit.",
+		HeartbeatTTLSeconds:   300,
+		MaxGrantTTLSeconds:    DefaultGrantTTLSeconds,
+		RequiredSignalClasses: []string{SignalClassIdPPresence},
+		AllowedScopes:         []string{"read:*", "write:tickets", "deploy:staging", "query:metrics"},
+	})
+	return err
+}
+
+// RegisterAgent manually registers an AI agent in the registry.
+func (s *Service) RegisterAgent(ctx context.Context, actor string, a Agent) (*Agent, error) {
+	a.AgentID = strings.TrimSpace(a.AgentID)
+	a.DisplayName = strings.TrimSpace(a.DisplayName)
+	if a.AgentID == "" {
+		return nil, errors.New("agent_id is required")
+	}
+	if a.DisplayName == "" {
+		a.DisplayName = a.AgentID
+	}
+	a.Status = "active"
+	if a.InventoryClass == "" {
+		a.InventoryClass = "manual"
+	}
+	a.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+
+	err := s.store.Write(func(st *storage.StateSnapshot) error {
+		if _, exists := st.Agents[a.AgentID]; exists {
+			return fmt.Errorf("agent %q already registered", a.AgentID)
+		}
+		return storage.PutJSON(st.Agents, a.AgentID, a)
+	})
+	if err != nil {
+		return nil, err
+	}
+	_, _ = s.log.Append(ctx, evidence.Record{
+		EventType: "agent.registered",
+		Actor:     actor,
+		AgentID:   a.AgentID,
+		Payload:   map[string]any{"display_name": a.DisplayName, "inventory_class": a.InventoryClass},
+	})
+	return &a, nil
+}
+
+// StageOrUpdateSyncedAgent inserts a newly discovered vendor agent in "staged" status
+// (unattached, zero authority, sponsor hint preserved) or refreshes an existing synced agent.
+// Returns (addedNew, error).
+func (s *Service) StageOrUpdateSyncedAgent(ctx context.Context, a Agent) (bool, error) {
+	a.AgentID = strings.TrimSpace(a.AgentID)
+	if a.AgentID == "" {
+		return false, errors.New("synced agent missing agent_id")
+	}
+	if a.DisplayName == "" {
+		a.DisplayName = a.AgentID
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	a.LastSyncedAt = now
+
+	var addedNew bool
+	err := s.store.Write(func(st *storage.StateSnapshot) error {
+		var existing Agent
+		if err := storage.GetJSON(st.Agents, a.AgentID, &existing); err == nil {
+			// Update metadata and sync timestamp; never auto-activate a staged agent
+			existing.DisplayName = a.DisplayName
+			existing.SourceID = a.SourceID
+			existing.VendorID = a.VendorID
+			existing.InventoryClass = a.InventoryClass
+			if a.SponsorHint != "" {
+				existing.SponsorHint = a.SponsorHint
+			}
+			existing.LastSyncedAt = now
+			// If previously flagged missing_at_source and now reappeared, return to staged for review
+			if existing.Status == "missing_at_source" {
+				existing.Status = "staged"
+			}
+			return storage.PutJSON(st.Agents, existing.AgentID, existing)
+		}
+		addedNew = true
+		a.Status = "staged"
+		a.CreatedAt = now
+		return storage.PutJSON(st.Agents, a.AgentID, a)
+	})
+	if err != nil {
+		return false, err
+	}
+	if addedNew {
+		_, _ = s.log.Append(ctx, evidence.Record{
+			EventType:   "agent.staged",
+			AgentID:     a.AgentID,
+			ConnectorID: a.SourceID,
+			Payload: map[string]any{
+				"display_name":    a.DisplayName,
+				"vendor_id":       a.VendorID,
+				"inventory_class": a.InventoryClass,
+				"sponsor_hint":    a.SponsorHint,
+			},
+		})
+	}
+	return addedNew, nil
+}
+
+// ReconcileMissingForSource flags any agent previously synced from sourceID that is absent
+// from seenIDs as "missing_at_source" (never silently deleted) and suspends its active
+// delegations for operator review.
+func (s *Service) ReconcileMissingForSource(ctx context.Context, sourceID string, seenIDs map[string]bool) (missingAgents int, suspendedDels int, affectedHumans []string, err error) {
+	var missingList []Agent
+	var suspendedList []Delegation
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	err = s.store.Write(func(st *storage.StateSnapshot) error {
+		missingSet := map[string]bool{}
+		for id, raw := range st.Agents {
+			var a Agent
+			if json.Unmarshal(raw, &a) != nil {
+				continue
+			}
+			if a.SourceID != sourceID {
+				continue
+			}
+			if seenIDs[a.AgentID] {
+				continue
+			}
+			if a.Status == "missing_at_source" || a.Status == "revoked" {
+				continue
+			}
+			a.Status = "missing_at_source"
+			missingSet[a.AgentID] = true
+			missingList = append(missingList, a)
+			_ = storage.PutJSON(st.Agents, id, a)
+		}
+		if len(missingSet) == 0 {
+			return nil
+		}
+		for delID, raw := range st.Delegations {
+			var d Delegation
+			if json.Unmarshal(raw, &d) != nil {
+				continue
+			}
+			if missingSet[d.AgentID] && d.Status == "active" {
+				d.Status = "suspended_source_missing"
+				d.RevokedAt = now
+				suspendedList = append(suspendedList, d)
+				_ = storage.PutJSON(st.Delegations, delID, d)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, 0, nil, err
+	}
+
+	humanSet := map[string]bool{}
+	for _, a := range missingList {
+		_, _ = s.log.Append(ctx, evidence.Record{
+			EventType:   "agent.missing_at_source",
+			AgentID:     a.AgentID,
+			ConnectorID: sourceID,
+			Payload:     map[string]any{"vendor_id": a.VendorID, "action": "flagged_for_review"},
+		})
+	}
+	for _, d := range suspendedList {
+		humanSet[d.HumanID] = true
+		_, _ = s.log.Append(ctx, evidence.Record{
+			EventType:   "delegation.suspended",
+			HumanID:     d.HumanID,
+			AgentID:     d.AgentID,
+			ConnectorID: sourceID,
+			Payload:     map[string]any{"delegation_id": d.DelegationID, "reason": "agent_missing_at_source"},
+		})
+	}
+	for h := range humanSet {
+		affectedHumans = append(affectedHumans, h)
+	}
+	return len(missingList), len(suspendedList), affectedHumans, nil
+}
+
+// GetAgent fetches an agent by ID.
+func (s *Service) GetAgent(_ context.Context, agentID string) (*Agent, error) {
+	var a Agent
+	err := s.store.Read(func(st *storage.StateSnapshot) error {
+		return storage.GetJSON(st.Agents, agentID, &a)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+// ListAgents returns all registered agents.
+func (s *Service) ListAgents(_ context.Context) ([]Agent, error) {
+	var out []Agent
+	err := s.store.Read(func(st *storage.StateSnapshot) error {
+		for _, raw := range st.Agents {
+			var a Agent
+			if err := json.Unmarshal(raw, &a); err == nil {
+				out = append(out, a)
+			}
+		}
+		return nil
+	})
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
+	return out, err
+}
+
+// CreateStandingClass creates or updates a standing class.
+func (s *Service) CreateStandingClass(ctx context.Context, actor string, sc StandingClass) (*StandingClass, error) {
+	sc.ClassID = strings.TrimSpace(sc.ClassID)
+	if sc.ClassID == "" {
+		sc.ClassID = "sc-" + randomHex(4)
+	}
+	if strings.TrimSpace(sc.Name) == "" {
+		return nil, errors.New("standing class name is required")
+	}
+	if sc.HeartbeatTTLSeconds <= 0 {
+		return nil, errors.New("heartbeat_ttl_seconds must be > 0")
+	}
+	if sc.MaxGrantTTLSeconds <= 0 || sc.MaxGrantTTLSeconds > MaxAllowedGrantTTLSeconds {
+		return nil, fmt.Errorf("max_grant_ttl_seconds must be between 1 and %d seconds", MaxAllowedGrantTTLSeconds)
+	}
+	if len(sc.RequiredSignalClasses) == 0 {
+		sc.RequiredSignalClasses = []string{SignalClassIdPPresence}
+	}
+	for _, c := range sc.RequiredSignalClasses {
+		if c != SignalClassIdPPresence && c != SignalClassPrivilegedVault {
+			return nil, fmt.Errorf("invalid signal class %q", c)
+		}
+	}
+	if sc.AllowedScopes == nil {
+		sc.AllowedScopes = []string{}
+	}
+	sc.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+
+	err := s.store.Write(func(st *storage.StateSnapshot) error {
+		return storage.PutJSON(st.StandingClasses, sc.ClassID, sc)
+	})
+	if err != nil {
+		return nil, err
+	}
+	_, _ = s.log.Append(ctx, evidence.Record{
+		EventType: "standing_class.configured",
+		Actor:     actor,
+		Payload: map[string]any{
+			"class_id":                sc.ClassID,
+			"name":                    sc.Name,
+			"description":             sc.Description,
+			"heartbeat_ttl_seconds":   sc.HeartbeatTTLSeconds,
+			"max_grant_ttl_seconds":   sc.MaxGrantTTLSeconds,
+			"required_signal_classes": sc.RequiredSignalClasses,
+			"allowed_scopes":          sc.AllowedScopes,
+		},
+	})
+	return &sc, nil
+}
+
+// GetStandingClass retrieves a standing class by ID.
+func (s *Service) GetStandingClass(_ context.Context, classID string) (*StandingClass, error) {
+	var sc StandingClass
+	err := s.store.Read(func(st *storage.StateSnapshot) error {
+		return storage.GetJSON(st.StandingClasses, classID, &sc)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &sc, nil
+}
+
+// ListStandingClasses returns all configured standing classes.
+func (s *Service) ListStandingClasses(_ context.Context) ([]StandingClass, error) {
+	var out []StandingClass
+	err := s.store.Read(func(st *storage.StateSnapshot) error {
+		for _, raw := range st.StandingClasses {
+			var sc StandingClass
+			if err := json.Unmarshal(raw, &sc); err == nil {
+				out = append(out, sc)
+			}
+		}
+		return nil
+	})
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
+	return out, err
+}
+
+// RegisterDelegation binds an agent to a distinct named human under a standing class.
+// Enforces the core authority invariant: an agent claiming to act for itself, or an
+// unregistered/revoked agent, is refused and logged to the Evidence Log.
+func (s *Service) RegisterDelegation(ctx context.Context, actor string, d Delegation) (*Delegation, error) {
+	d.AgentID = strings.TrimSpace(d.AgentID)
+	d.HumanID = strings.TrimSpace(d.HumanID)
+	d.StandingClassID = strings.TrimSpace(d.StandingClassID)
+
+	refuse := func(reason string) (*Delegation, error) {
+		_, _ = s.log.Append(ctx, evidence.Record{
+			EventType: "delegation.refused",
+			Actor:     actor,
+			HumanID:   d.HumanID,
+			AgentID:   d.AgentID,
+			Payload:   map[string]any{"reason": reason},
+		})
+		return nil, errors.New(reason)
+	}
+
+	if d.AgentID == "" {
+		return refuse("delegation refused: agent_id is required")
+	}
+	if d.HumanID == "" {
+		return refuse("delegation refused: named human_id is required")
+	}
+	if strings.EqualFold(d.AgentID, d.HumanID) {
+		return refuse("delegation refused: agent cannot act for itself (distinct human required)")
+	}
+	if _, err := s.GetAgent(ctx, d.HumanID); err == nil {
+		return refuse("delegation refused: human_id matches a registered agent (agent-to-agent self-authority forbidden)")
+	}
+
+	agent, err := s.GetAgent(ctx, d.AgentID)
+	if err != nil {
+		return refuse("delegation refused: agent is not registered")
+	}
+	if agent.Status == "revoked" {
+		return refuse("delegation refused: agent is revoked")
+	}
+	if agent.Status == "missing_at_source" {
+		return refuse("delegation refused: agent is flagged missing at source and awaiting review")
+	}
+	// If agent is "staged" (discovered by connector sync), recording the delegation
+	// is the operator confirmation that activates it.
+	wasStaged := agent.Status == "staged"
+
+	if d.StandingClassID == "" {
+		d.StandingClassID = "standard-idp"
+	}
+	if _, err := s.GetStandingClass(ctx, d.StandingClassID); err != nil {
+		return refuse(fmt.Sprintf("delegation refused: standing_class_id %q not found", d.StandingClassID))
+	}
+
+	if d.DelegationID == "" {
+		d.DelegationID = "del_" + randomHex(8)
+	}
+	if d.Entitlements == nil {
+		d.Entitlements = []string{}
+	}
+	d.Status = "active"
+	d.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+
+	err = s.store.Write(func(st *storage.StateSnapshot) error {
+		if wasStaged {
+			agent.Status = "active"
+			if err := storage.PutJSON(st.Agents, agent.AgentID, agent); err != nil {
+				return err
+			}
+		}
+		return storage.PutJSON(st.Delegations, d.DelegationID, d)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if wasStaged {
+		_, _ = s.log.Append(ctx, evidence.Record{
+			EventType:   "agent.confirmed",
+			Actor:       actor,
+			HumanID:     d.HumanID,
+			AgentID:     d.AgentID,
+			ConnectorID: agent.SourceID,
+			Payload:     map[string]any{"delegation_id": d.DelegationID},
+		})
+	}
+
+	_, _ = s.log.Append(ctx, evidence.Record{
+		EventType: "delegation.registered",
+		Actor:     actor,
+		HumanID:   d.HumanID,
+		AgentID:   d.AgentID,
+		Payload: map[string]any{
+			"delegation_id":     d.DelegationID,
+			"standing_class_id": d.StandingClassID,
+			"entitlements":      d.Entitlements,
+		},
+	})
+	return &d, nil
+}
+
+// GetDelegation retrieves a delegation by ID.
+func (s *Service) GetDelegation(_ context.Context, delegationID string) (*Delegation, error) {
+	var d Delegation
+	err := s.store.Read(func(st *storage.StateSnapshot) error {
+		return storage.GetJSON(st.Delegations, delegationID, &d)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
+// ListDelegations returns all delegations.
+func (s *Service) ListDelegations(_ context.Context) ([]Delegation, error) {
+	var out []Delegation
+	err := s.store.Read(func(st *storage.StateSnapshot) error {
+		for _, raw := range st.Delegations {
+			var d Delegation
+			if err := json.Unmarshal(raw, &d); err == nil {
+				out = append(out, d)
+			}
+		}
+		return nil
+	})
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
+	return out, err
+}
+
+// RevokeDelegation revokes an active delegation and logs the revocation.
+func (s *Service) RevokeDelegation(ctx context.Context, actor, delegationID, reason string) error {
+	d, err := s.GetDelegation(ctx, delegationID)
+	if err != nil {
+		return err
+	}
+	d.Status = "revoked"
+	d.RevokedAt = time.Now().UTC().Format(time.RFC3339)
+	err = s.store.Write(func(st *storage.StateSnapshot) error {
+		return storage.PutJSON(st.Delegations, delegationID, d)
+	})
+	if err != nil {
+		return err
+	}
+	_, _ = s.log.Append(ctx, evidence.Record{
+		EventType: "delegation.revoked",
+		Actor:     actor,
+		HumanID:   d.HumanID,
+		AgentID:   d.AgentID,
+		Payload:   map[string]any{"delegation_id": delegationID, "reason": reason},
+	})
+	return nil
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}

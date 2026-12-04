@@ -1,0 +1,10 @@
+rules:
+  - id: g1-no-plaintext-secret-echo
+    languages: [go]
+    severity: ERROR
+    message: "Never serialize raw SecretRef or WebhookSecretRef without redaction."
+    pattern: |
+      json.NewEncoder($W).Encode($CFG)
+    paths:
+      include:
+        - "**/internal/connectors/"

@@ -1,0 +1,18 @@
+# v1 is strictly single-node, single-writer (WAL-first signed NDJSON + state snapshot).
+# Do not scale replicaCount > 1; HA is not claimed in v1.
+replicaCount: 1
+strategy:
+  type: Recreate
+image:
+  repository: ghcr.io/cgilbert61/g1-heartbeat
+  tag: "1.0.0"
+  pullPolicy: IfNotPresent
+env:
+  G1_LISTEN_ADDR: ":8080"
+  G1_DB_PATH: "/data/g1-heartbeat.db"
+  G1_SIGNING_KEY_PATH: "/data/signing-key.pem"
+  G1_PROFILE: "core"
+  G1_ENABLE_DEMO_BOOTSTRAP: "false"
+service:
+  type: ClusterIP
+  port: 8080

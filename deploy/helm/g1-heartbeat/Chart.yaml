@@ -1,0 +1,6 @@
+apiVersion: v2
+name: g1-heartbeat
+description: G1 Heartbeat — Single static Go binary agent authority module (zero sidecars)
+type: application
+version: 1.0.0
+appVersion: "1.0.0"

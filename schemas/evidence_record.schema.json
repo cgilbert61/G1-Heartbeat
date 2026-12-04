@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://g1163rt.ai/schemas/g1-heartbeat/evidence_record.schema.json",
+  "title": "G1 Heartbeat WORM Signed Evidence Record",
+  "type": "object",
+  "required": ["seq", "event_id", "timestamp", "event_type", "payload", "prev_hash", "entry_hash", "signature", "key_id"],
+  "properties": {
+    "seq": { "type": "integer", "minimum": 1 },
+    "event_id": { "type": "string" },
+    "timestamp": { "type": "string", "format": "date-time" },
+    "event_type": { "type": "string" },
+    "actor": { "type": "string" },
+    "human_id": { "type": "string" },
+    "agent_id": { "type": "string" },
+    "grant_id": { "type": "string" },
+    "connector_id": { "type": "string" },
+    "signal_class": { "type": "string", "enum": ["", "idp_presence", "privileged_vault_session"] },
+    "payload": { "type": "object" },
+    "prev_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "entry_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "signature": { "type": "string" },
+    "key_id": { "type": "string" }
+  },
+  "additionalProperties": false
+}
