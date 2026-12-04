@@ -27,7 +27,7 @@ func NewSaviyntConnector(ssfRecv *ssf.Receiver, client *http.Client) *SaviyntCon
 func (c *SaviyntConnector) Metadata() Metadata {
 	return Metadata{
 		VendorID:           "saviynt",
-		DisplayName:        "Works with Saviynt",
+		DisplayName:        "Saviynt",
 		Phase:              2,
 		TransportMode:      heartbeat.TransportPollAPI,
 		SignalClass:        registry.SignalClassIdPPresence,

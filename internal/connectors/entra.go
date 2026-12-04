@@ -26,7 +26,7 @@ func NewEntraConnector(client *http.Client) *EntraConnector {
 func (c *EntraConnector) Metadata() Metadata {
 	return Metadata{
 		VendorID:           "entra",
-		DisplayName:        "Works with Microsoft Entra ID",
+		DisplayName:        "Microsoft Entra ID",
 		Phase:              1,
 		TransportMode:      heartbeat.TransportPollAPI,
 		SignalClass:        registry.SignalClassIdPPresence,

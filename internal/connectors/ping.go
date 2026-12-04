@@ -28,7 +28,7 @@ func NewPingConnector(client *http.Client) *PingConnector {
 func (c *PingConnector) Metadata() Metadata {
 	return Metadata{
 		VendorID:           "ping",
-		DisplayName:        "Works with Ping Identity",
+		DisplayName:        "Ping Identity",
 		Phase:              2,
 		TransportMode:      heartbeat.TransportWebhookPush,
 		SignalClass:        registry.SignalClassIdPPresence,

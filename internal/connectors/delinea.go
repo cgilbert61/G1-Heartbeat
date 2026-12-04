@@ -28,7 +28,7 @@ func NewDelineaConnector(ssfRecv *ssf.Receiver, client *http.Client) *DelineaCon
 func (c *DelineaConnector) Metadata() Metadata {
 	return Metadata{
 		VendorID:           "delinea",
-		DisplayName:        "Works with Delinea",
+		DisplayName:        "Delinea",
 		Phase:              3,
 		TransportMode:      heartbeat.TransportWebhookPush,
 		SignalClass:        registry.SignalClassPrivilegedVault,

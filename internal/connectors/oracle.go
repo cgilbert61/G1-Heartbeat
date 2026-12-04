@@ -25,7 +25,7 @@ func NewOracleConnector(client *http.Client) *OracleConnector {
 func (c *OracleConnector) Metadata() Metadata {
 	return Metadata{
 		VendorID:           "oracle",
-		DisplayName:        "Works with Oracle Identity / OCI IAM",
+		DisplayName:        "Oracle Identity / OCI IAM",
 		Phase:              3,
 		TransportMode:      heartbeat.TransportPollAPI,
 		SignalClass:        registry.SignalClassIdPPresence,

@@ -27,7 +27,7 @@ func NewOktaConnector(ssfRecv *ssf.Receiver, client *http.Client) *OktaConnector
 func (c *OktaConnector) Metadata() Metadata {
 	return Metadata{
 		VendorID:           "okta",
-		DisplayName:        "Works with Okta",
+		DisplayName:        "Okta",
 		Phase:              0,
 		TransportMode:      heartbeat.TransportSSFCAEPPush,
 		SignalClass:        registry.SignalClassIdPPresence,

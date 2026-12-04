@@ -27,7 +27,7 @@ func NewIdiraConnector(client *http.Client) *IdiraConnector {
 func (c *IdiraConnector) Metadata() Metadata {
 	return Metadata{
 		VendorID:           "idira",
-		DisplayName:        "Works with Idira (formerly CyberArk)",
+		DisplayName:        "Idira (formerly CyberArk)",
 		Phase:              3,
 		TransportMode:      heartbeat.TransportPollAPI,
 		SignalClass:        registry.SignalClassPrivilegedVault,

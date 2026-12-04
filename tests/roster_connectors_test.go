@@ -317,8 +317,8 @@ func TestAllFiveRosterConnectorsAcceptance(t *testing.T) {
 		if meta.SignalClass != registry.SignalClassOnCallRoster {
 			t.Fatalf("roster connector %s has wrong signal_class %q", meta.VendorID, meta.SignalClass)
 		}
-		if !strings.HasPrefix(meta.DisplayName, "Works with ") {
-			t.Fatalf("roster connector %s display_name must use nominative 'Works with <Vendor>', got %q", meta.VendorID, meta.DisplayName)
+		if strings.TrimSpace(meta.DisplayName) == "" || strings.HasPrefix(meta.DisplayName, "Works with ") {
+			t.Fatalf("roster connector %s display_name must be a clean vendor name without 'Works with ', got %q", meta.VendorID, meta.DisplayName)
 		}
 	}
 

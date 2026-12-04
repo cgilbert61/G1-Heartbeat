@@ -30,7 +30,7 @@ func NewServiceNowConnector(client *http.Client) *ServiceNowConnector {
 func (c *ServiceNowConnector) Metadata() Metadata {
 	return Metadata{
 		VendorID:            "servicenow",
-		DisplayName:         "Works with ServiceNow",
+		DisplayName:         "ServiceNow",
 		Phase:               4,
 		TransportMode:       heartbeat.TransportPollAPI,
 		SignalClass:         registry.SignalClassOnCallRoster,

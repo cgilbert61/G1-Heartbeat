@@ -29,7 +29,7 @@ func NewIncidentIOConnector(client *http.Client) *IncidentIOConnector {
 func (c *IncidentIOConnector) Metadata() Metadata {
 	return Metadata{
 		VendorID:            "incident_io",
-		DisplayName:         "Works with incident.io",
+		DisplayName:         "incident.io",
 		Phase:               4,
 		TransportMode:       heartbeat.TransportPollAPI,
 		SignalClass:         registry.SignalClassOnCallRoster,

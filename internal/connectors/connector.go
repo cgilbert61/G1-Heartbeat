@@ -22,7 +22,7 @@ const (
 // No legal advisories or preview notices are carried in product metadata (docs only).
 type Metadata struct {
 	VendorID            string                  `json:"vendor_id"`
-	DisplayName         string                  `json:"display_name"` // Nominative only ("Works with <Vendor>")
+	DisplayName         string                  `json:"display_name"` // Nominative vendor name (no logos)
 	Phase               int                     `json:"phase"`        // 0, 1, 2, or 3
 	TransportMode       heartbeat.TransportMode `json:"transport_mode"`
 	SignalClass         string                  `json:"signal_class"` // "idp_presence" | "privileged_vault_session"

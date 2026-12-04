@@ -28,7 +28,7 @@ func NewFireHydrantConnector(client *http.Client) *FireHydrantConnector {
 func (c *FireHydrantConnector) Metadata() Metadata {
 	return Metadata{
 		VendorID:            "firehydrant",
-		DisplayName:         "Works with FireHydrant",
+		DisplayName:         "FireHydrant",
 		Phase:               4,
 		TransportMode:       heartbeat.TransportPollAPI,
 		SignalClass:         registry.SignalClassOnCallRoster,

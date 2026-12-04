@@ -31,7 +31,7 @@ func NewPagerDutyConnector(client *http.Client) *PagerDutyConnector {
 func (c *PagerDutyConnector) Metadata() Metadata {
 	return Metadata{
 		VendorID:            "pagerduty",
-		DisplayName:         "Works with PagerDuty",
+		DisplayName:         "PagerDuty",
 		Phase:               4,
 		TransportMode:       heartbeat.TransportPollAPI,
 		SignalClass:         registry.SignalClassOnCallRoster,

@@ -28,7 +28,7 @@ func NewRootlyConnector(client *http.Client) *RootlyConnector {
 func (c *RootlyConnector) Metadata() Metadata {
 	return Metadata{
 		VendorID:            "rootly",
-		DisplayName:         "Works with Rootly",
+		DisplayName:         "Rootly",
 		Phase:               4,
 		TransportMode:       heartbeat.TransportPollAPI,
 		SignalClass:         registry.SignalClassOnCallRoster,

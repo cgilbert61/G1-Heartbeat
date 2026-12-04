@@ -27,7 +27,7 @@ func NewIBMVerifyConnector(ssfRecv *ssf.Receiver, client *http.Client) *IBMVerif
 func (c *IBMVerifyConnector) Metadata() Metadata {
 	return Metadata{
 		VendorID:           "ibm_verify",
-		DisplayName:        "Works with IBM Verify",
+		DisplayName:        "IBM Verify",
 		Phase:              2,
 		TransportMode:      heartbeat.TransportPollAPI,
 		SignalClass:        registry.SignalClassIdPPresence,

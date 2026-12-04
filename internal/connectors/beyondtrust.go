@@ -26,7 +26,7 @@ func NewBeyondTrustConnector(client *http.Client) *BeyondTrustConnector {
 func (c *BeyondTrustConnector) Metadata() Metadata {
 	return Metadata{
 		VendorID:           "beyondtrust",
-		DisplayName:        "Works with BeyondTrust",
+		DisplayName:        "BeyondTrust",
 		Phase:              3,
 		TransportMode:      heartbeat.TransportPollAPI,
 		SignalClass:        registry.SignalClassPrivilegedVault,

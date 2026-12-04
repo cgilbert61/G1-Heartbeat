@@ -26,7 +26,7 @@ func NewSailPointConnector(ssfRecv *ssf.Receiver, client *http.Client) *SailPoin
 func (c *SailPointConnector) Metadata() Metadata {
 	return Metadata{
 		VendorID:           "sailpoint",
-		DisplayName:        "Works with SailPoint",
+		DisplayName:        "SailPoint",
 		Phase:              1,
 		TransportMode:      heartbeat.TransportSSFCAEPPush,
 		SignalClass:        registry.SignalClassIdPPresence,
