@@ -1,16 +1,12 @@
 package api
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/cgilbert61/G1-Heartbeat/internal/auth"
 	"github.com/cgilbert61/G1-Heartbeat/internal/connectors"
-	"github.com/cgilbert61/G1-Heartbeat/internal/evidence"
-	"github.com/cgilbert61/G1-Heartbeat/internal/storage"
 )
 
 const demoEntraSourceID = "entra-demo"
@@ -113,60 +109,28 @@ func (s *Server) handleDemoImportEntra(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleDemoReset clears the demo-imported Entra connector, agents, delegations,
-// heartbeats, and grants while recording demo.reset in the immutable WORM evidence log.
+// handleDemoReset performs a full reset of all control-plane stores, sync states,
+// evidence log, and counters back to a clean initial state (preserving operator accounts
+// so the active console session stays signed in, and re-seeding standard-idp).
 func (s *Server) handleDemoReset(w http.ResponseWriter, r *http.Request) {
-	p := auth.FromContext(r.Context())
-	_ = s.conns.DeleteConfig(r.Context(), p.OperatorID, demoEntraSourceID)
-
-	removedAgents, removedDels, removedGrants := 0, 0, 0
+	s.conns.ResetSyncStates()
 	if s.store != nil {
-		_ = s.store.Write(func(st *storage.StateSnapshot) error {
-			for id, raw := range st.Agents {
-				var a struct {
-					SourceID string `json:"source_id"`
-				}
-				if json.Unmarshal(raw, &a) == nil && (a.SourceID == demoEntraSourceID || strings.HasPrefix(id, "entra-agent-")) {
-					delete(st.Agents, id)
-					removedAgents++
-				}
-			}
-			for id, raw := range st.Delegations {
-				var d struct {
-					AgentID string `json:"agent_id"`
-				}
-				if json.Unmarshal(raw, &d) == nil && strings.HasPrefix(d.AgentID, "entra-agent-") {
-					delete(st.Delegations, id)
-					removedDels++
-				}
-			}
-			for id, raw := range st.Grants {
-				var g struct {
-					AgentID string `json:"agent_id"`
-				}
-				if json.Unmarshal(raw, &g) == nil && strings.HasPrefix(g.AgentID, "entra-agent-") {
-					delete(st.Grants, id)
-					removedGrants++
-				}
-			}
-			return nil
-		})
+		if err := s.store.ResetAll(true); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
 	}
-
-	_, _ = s.ev.Append(r.Context(), evidence.Record{
-		EventType:   "demo.reset",
-		Actor:       p.OperatorID,
-		ConnectorID: demoEntraSourceID,
-		Payload: map[string]any{
-			"removed_agents":      removedAgents,
-			"removed_delegations": removedDels,
-			"removed_grants":      removedGrants,
-		},
-	})
+	if err := s.reg.EnsureDefaultStandingClass(r.Context()); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"reset":               true,
-		"removed_agents":      removedAgents,
-		"removed_delegations": removedDels,
-		"removed_grants":      removedGrants,
+		"reset":            true,
+		"fresh_heartbeats": 0,
+		"active_grants":    0,
+		"authority_deaths": 0,
+		"agents":           0,
+		"delegations":      0,
+		"connectors":       0,
 	})
 }

@@ -406,6 +406,14 @@ func computeStale(lastSuccessAt string, reconcileIntervalSec int) bool {
 	return time.Since(ts) > time.Duration(reconcileIntervalSec)*time.Second
 }
 
+// ResetSyncStates clears all in-memory connector sync progress and poll timestamps.
+func (m *Manager) ResetSyncStates() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.syncStates = make(map[string]*SyncStatus)
+	m.lastPoll = make(map[string]time.Time)
+}
+
 func (m *Manager) setSyncStatus(sourceID string, st *SyncStatus) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

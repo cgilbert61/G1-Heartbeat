@@ -307,8 +307,8 @@
 
   $('btn-demo-reset').addEventListener('click', async () => {
     try {
-      const res = await api('/v1/demo/reset', { method: 'POST' });
-      toast(`Demo reset: removed ${res.removed_agents} agents, ${res.removed_delegations} delegations`);
+      await api('/v1/demo/reset', { method: 'POST' });
+      toast('Demo reset complete: all stores, evidence log, and counters cleared');
       loadAll();
     } catch (err) { toast(err.message); }
   });

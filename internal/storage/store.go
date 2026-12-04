@@ -30,6 +30,7 @@ type Backend interface {
 	DeleteEvidence(seq int64) error
 	NeedsReplay() bool
 	MarkReplayed() error
+	ResetAll(preserveOperators bool) error
 }
 
 // StateSnapshot holds control-plane tables serialized atomically to state.json.
@@ -232,6 +233,32 @@ func (s *Store) ReadEvidence() []json.RawMessage {
 
 func (s *Store) UpdateEvidence(int64, json.RawMessage) error { return ErrEvidenceWORM }
 func (s *Store) DeleteEvidence(int64) error                  { return ErrEvidenceWORM }
+
+// ResetAll resets all control-plane tables, sink counters, and the evidence log to a clean
+// genesis state (used exclusively by the Demo Reset action). Operator accounts are preserved
+// when preserveOperators is true so active console sessions remain authenticated.
+func (s *Store) ResetAll(preserveOperators bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	ops := map[string]json.RawMessage{}
+	if preserveOperators {
+		for k, v := range s.state.Operators {
+			ops[k] = v
+		}
+	}
+	s.state = newEmptySnapshot()
+	s.state.Operators = ops
+	s.evidence = nil
+	s.needsReplay = false
+
+	if s.evidencePath != "" {
+		if err := os.WriteFile(s.evidencePath, nil, 0o600); err != nil {
+			return fmt.Errorf("truncate evidence.ndjson: %w", err)
+		}
+	}
+	return s.persistStateLocked()
+}
 
 func (s *Store) persistStateLocked() error {
 	if s.statePath == "" {

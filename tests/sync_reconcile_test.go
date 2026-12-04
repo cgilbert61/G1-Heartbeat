@@ -200,7 +200,7 @@ func TestAgentInventorySyncReconcileAndDemo(t *testing.T) {
 		t.Fatalf("expected 100 staged Entra demo agents, got %d", imported)
 	}
 
-	// Reset Demo must clear all 100 demo agents cleanly
+	// Reset Demo must clear all stores, connectors, heartbeats, grants, and counters cleanly
 	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/v1/demo/reset", nil)
 	req.Header.Set("Authorization", "Bearer admin-key")
 	resp, err = http.DefaultClient.Do(req)
@@ -209,14 +209,19 @@ func TestAgentInventorySyncReconcileAndDemo(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	remaining := 0
-	list, _ := reg.ListAgents(ctx)
-	for _, a := range list {
-		if a.SourceID == "entra-demo" {
-			remaining++
-		}
+	if ags, _ := reg.ListAgents(ctx); len(ags) != 0 {
+		t.Fatalf("expected 0 agents after full demo reset, got %d", len(ags))
 	}
-	if remaining != 0 {
-		t.Fatalf("expected 0 demo agents after reset, got %d", remaining)
+	if dels, _ := reg.ListDelegations(ctx); len(dels) != 0 {
+		t.Fatalf("expected 0 delegations after full demo reset, got %d", len(dels))
+	}
+	if hbs, _ := hb.List(ctx); len(hbs) != 0 {
+		t.Fatalf("expected 0 heartbeats after full demo reset, got %d", len(hbs))
+	}
+	if cfgs, _ := mgr.ListConfigs(ctx); len(cfgs) != 0 {
+		t.Fatalf("expected 0 connectors after full demo reset, got %d", len(cfgs))
+	}
+	if rep, err := evLog.VerifyChain(ctx); err != nil || !rep.Valid || rep.TotalRecords != 1 {
+		t.Fatalf("expected fresh 1-record valid evidence chain after reset, got %+v err=%v", rep, err)
 	}
 }
