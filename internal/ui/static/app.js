@@ -61,7 +61,7 @@
       $('pill-user').textContent = `${me.email} (${me.role})`;
       $('login-modal').classList.add('hidden');
 
-      const [ov, hbs, ags, dels, cls, cat, conns, rscheds, grs, evs, sinks] = await Promise.all([
+      const [ov, hbs, ags, dels, cls, cat, conns, rscheds, rissues, grs, evs, sinks] = await Promise.all([
         api('/v1/overview'),
         api('/v1/heartbeats'),
         api('/v1/agents'),
@@ -70,6 +70,7 @@
         api('/v1/connectors/catalog'),
         api('/v1/connectors'),
         api('/v1/roster/schedules'),
+        api('/v1/roster/issues'),
         api('/v1/grants'),
         api('/v1/evidence?limit=100'),
         api('/v1/evidence/destinations'),
@@ -91,8 +92,10 @@
       $('cnt-gr').textContent = (grs.grants || []).length;
       $('cnt-ev').textContent = (evs.records || []).length;
 
+      const issues = rissues.issues || [];
       renderHeartbeats(hbs.heartbeats || []);
-      renderAgents(ags.agents || []);
+      renderRosterIssues(issues);
+      renderAgents(ags.agents || [], issues);
       renderDelegations(dels.delegations || [], cls.standing_classes || []);
       catalog = cat.catalog || [];
       renderConnectors(catalog, conns.connectors || [], rscheds.schedules || []);
@@ -106,9 +109,9 @@
   function renderHeartbeats(list) {
     $('tbl-heartbeats').innerHTML = list.length
       ? list.map((h) => {
-          const sigBadge = h.signal_class === 'privileged_vault_session'
-            ? '<span class="badge badge-vault">privileged_vault_session</span>'
-            : '<span class="badge badge-ok">idp_presence</span>';
+          let sigBadge = '<span class="badge badge-ok">idp_presence</span>';
+          if (h.signal_class === 'privileged_vault_session') sigBadge = '<span class="badge badge-vault">privileged_vault_session</span>';
+          else if (h.signal_class === 'oncall_roster') sigBadge = '<span class="badge badge-vault">oncall_roster</span>';
           const pollBadge = h.is_polling
             ? `<span class="badge badge-warn">POLLING · ${h.published_latency_ms}ms</span>`
             : `<span class="badge">${esc(h.transport_mode)} · ${h.published_latency_ms}ms</span>`;
@@ -128,18 +131,68 @@
       : '<tr><td colspan="7" class="muted">No heartbeats recorded yet. Ingest a signal below or configure a connector.</td></tr>';
   }
 
-  function renderAgents(agents) {
+  function renderRosterIssues(issues) {
+    const card = $('card-roster-issues');
+    if (!card) return;
+    if (!issues || issues.length === 0) {
+      card.classList.add('hidden');
+      return;
+    }
+    card.classList.remove('hidden');
+    if ($('badge-roster-issue-count')) {
+      const errs = issues.filter((i) => i.severity === 'error' || i.severity === 'warn').length;
+      $('badge-roster-issue-count').textContent = errs > 0 ? `${errs} issue(s) · ${issues.length} action(s)` : `${issues.length} ready to bind`;
+      $('badge-roster-issue-count').className = errs > 0 ? 'badge badge-err' : 'badge badge-ok';
+    }
+    $('tbl-roster-issues').innerHTML = issues.map((iss) => {
+      let sevBadge = '<span class="badge badge-ok">READY</span>';
+      if (iss.severity === 'error') sevBadge = '<span class="badge badge-err">BLOCKED · IDP WINS</span>';
+      else if (iss.severity === 'warn') sevBadge = '<span class="badge badge-warn">BLOCKED · AND POLICY</span>';
+      const affected = (iss.affected_agents || []).length
+        ? `<div class="mono muted" style="font-size:11px;margin-top:4px;">Affected staged agents (${iss.affected_agents.length}): ${esc(iss.affected_agents.join(', '))}</div>`
+        : '';
+      const btnCls = iss.severity === 'error' ? 'btn btn-danger' : 'btn btn-primary';
+      const payload = esc(JSON.stringify({
+        action_kind: iss.action_kind,
+        source_id: iss.source_id,
+        schedule_id: iss.schedule_id,
+        human_id: iss.human_id,
+        fallback_human_id: iss.fallback_human_id || '',
+      }));
+      return `<tr>
+        <td>${sevBadge}</td>
+        <td><div class="mono"><strong>${esc(iss.schedule_id)}</strong></div><div class="mono muted" style="font-size:12px;">${esc(iss.human_id)}</div></td>
+        <td><div>${esc(iss.message)}</div>${affected}</td>
+        <td><button class="${btnCls}" type="button" onclick='window.__resolveRosterIssue(${payload})'>${esc(iss.action_label)}</button></td>
+      </tr>`;
+    }).join('');
+  }
+
+  function renderAgents(agents, issues) {
     // Do not clobber inline sponsor email input while operator is typing
     if (document.activeElement && document.activeElement.id && document.activeElement.id.startsWith('sp-')) {
       return;
     }
+    const issueByHuman = {};
+    (issues || []).forEach((iss) => {
+      if (iss.human_id) issueByHuman[iss.human_id.toLowerCase()] = iss;
+    });
     $('tbl-agents').innerHTML = agents.length
       ? agents.map((a) => {
+          const iss = a.sponsor_hint ? issueByHuman[a.sponsor_hint.toLowerCase()] : null;
           let stBadge = '<span class="badge badge-ok">ACTIVE</span>';
           if (a.status === 'staged') {
-            stBadge = a.sponsor_hint && a.sponsor_hint.includes('@')
-              ? '<span class="badge badge-warn">STAGED (ZERO AUTHORITY)</span>'
-              : '<span class="badge badge-err">HELD (NO EMAIL)</span>';
+            if (iss && iss.code === 'stale_idp_revoked') {
+              stBadge = `<span class="badge badge-err">ON-CALL · IDP REVOKED (${esc(iss.schedule_id)})</span>`;
+            } else if (iss && iss.code === 'missing_idp_presence') {
+              stBadge = `<span class="badge badge-warn">ON-CALL · NEEDS IDP (${esc(iss.schedule_id)})</span>`;
+            } else if (iss && iss.code === 'ready_to_bind') {
+              stBadge = `<span class="badge badge-ok">ON-CALL · READY (${esc(iss.schedule_id)})</span>`;
+            } else {
+              stBadge = a.sponsor_hint && a.sponsor_hint.includes('@')
+                ? '<span class="badge badge-warn">STAGED (ZERO AUTHORITY)</span>'
+                : '<span class="badge badge-err">HELD (NO EMAIL)</span>';
+            }
           }
           else if (a.status === 'missing_at_source') stBadge = '<span class="badge badge-err">MISSING AT SOURCE</span>';
           else if (a.status === 'revoked') stBadge = '<span class="badge badge-err">REVOKED</span>';
@@ -154,9 +207,21 @@
                 <button class="btn" style="padding:4px 8px;" onclick="window.__saveSponsor('${esc(a.agent_id)}','${inputId}')">Save</button>
               </div>`
             : `<span class="mono">${esc(a.sponsor_hint || '—')}</span>`;
-          const actionBtn = a.status === 'staged'
-            ? `<button class="btn btn-primary" onclick="window.__prefillDelegation('${esc(a.agent_id)}','${inputId}')">Confirm &amp; Bind</button>`
-            : '—';
+          let actionBtn = '—';
+          if (a.status === 'staged') {
+            if (iss && (iss.severity === 'error' || iss.severity === 'warn')) {
+              const p = esc(JSON.stringify({
+                action_kind: iss.action_kind,
+                source_id: iss.source_id,
+                schedule_id: iss.schedule_id,
+                human_id: iss.human_id,
+                fallback_human_id: iss.fallback_human_id || '',
+              }));
+              actionBtn = `<button class="btn ${iss.severity === 'error' ? 'btn-danger' : 'btn-primary'}" onclick='window.__resolveRosterIssue(${p})'>${esc(iss.action_label)}</button>`;
+            } else {
+              actionBtn = `<button class="btn btn-primary" onclick="window.__prefillDelegation('${esc(a.agent_id)}','${inputId}')">Confirm &amp; Bind</button>`;
+            }
+          }
           return `<tr>
             <td class="mono">${esc(a.agent_id)}</td>
             <td>${esc(a.display_name)}</td>
@@ -414,13 +479,27 @@
 
   $('btn-refresh').addEventListener('click', loadAll);
 
+  function switchTab(tabName) {
+    document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tabName));
+    document.querySelectorAll('section[id^="tab-"]').forEach((s) => s.classList.toggle('hidden', s.id !== `tab-${tabName}`));
+  }
+
   $('btn-demo-import').addEventListener('click', async () => {
     try {
       await api('/v1/demo/import-entra', { method: 'POST' });
-      toast('Importing 100 Entra ID agents (5 pages)...');
-      // Switch to Delegations/Agent Catalog tab or refresh quickly so progress & staged agents appear
+      toast('Importing 100 Entra ID agents (10 missing humans held for review)...');
+      switchTab('delegations');
       setTimeout(loadAll, 350);
       setTimeout(loadAll, 1200);
+    } catch (err) { toast(err.message); }
+  });
+
+  $('btn-demo-servicenow-sync')?.addEventListener('click', async () => {
+    try {
+      const res = await api('/v1/demo/import-servicenow', { method: 'POST' });
+      toast(`ServiceNow On-Call synced: ${res.mapped_agents || 0} missing-human agent(s) mapped to live on-call responders — review highlighted issues below`);
+      switchTab('delegations');
+      loadAll();
     } catch (err) { toast(err.message); }
   });
 
@@ -692,12 +771,24 @@
     $('del-human').focus();
     toast('Prefilled agent & sponsor email — submit delegation to confirm');
   };
+  window.__resolveRosterIssue = async (req) => {
+    try {
+      const res = await api('/v1/roster/resolve', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      });
+      if (res.action === 'failover_escalation') {
+        toast(`Failover complete: ${res.schedule_id} rotated to ${res.new_primary} (${res.reassigned_agents} agent(s) updated, RFC 8417 SET logged)`);
+      } else if (res.action === 'ingest_idp_fresh') {
+        toast(`Fresh IdP presence ingested for ${res.human_id} — oncall-idp AND policy now satisfied`);
+      } else if (res.action === 'bind_oncall_agents') {
+        toast(`Bound ${res.bound_agents} staged agent(s) to ${res.schedule_id} under oncall-idp`);
+      }
+      loadAll();
+    } catch (err) { toast(err.message); }
+  };
   window.__bindSchedule = (sourceId, scheduleId) => {
-    document.querySelectorAll('.nav-btn').forEach((b) => b.classList.remove('active'));
-    document.querySelectorAll('section[id^="tab-"]').forEach((s) => s.classList.add('hidden'));
-    const delBtn = document.querySelector('.nav-btn[data-tab="delegations"]');
-    if (delBtn) delBtn.classList.add('active');
-    $('tab-delegations')?.classList.remove('hidden');
+    switchTab('delegations');
     if ($('del-mode')) $('del-mode').value = 'roster';
     syncDelegationModeUI();
     if ($('del-roster-schedule')) $('del-roster-schedule').value = `${sourceId}||${scheduleId}`;

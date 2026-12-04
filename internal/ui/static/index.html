@@ -32,7 +32,7 @@
         </div>
         <div class="kpi-tile">
           <div class="kpi-label">CONNECTORS READY</div>
-          <div class="kpi-value" id="kpi-connectors">0 <span class="kpi-sub">/ 10 catalog</span></div>
+          <div class="kpi-value" id="kpi-connectors">0 <span class="kpi-sub">/ 15 catalog</span></div>
         </div>
         <div class="kpi-tile">
           <div class="kpi-label">WORM EVIDENCE LOG</div>
@@ -49,7 +49,8 @@
         <span class="pill" id="pill-deaths">Authority Deaths: 0</span>
       </div>
       <div class="flex">
-        <button class="btn btn-primary" id="btn-demo-import" type="button">Demo: Import Entra ID Agents (100)</button>
+        <button class="btn btn-primary" id="btn-demo-import" type="button">1. Demo: Import Entra ID Agents (100)</button>
+        <button class="btn btn-primary" id="btn-demo-servicenow-sync" type="button">2. Demo: Sync ServiceNow On-Call</button>
         <button class="btn" id="btn-demo-reset" type="button">Reset Demo</button>
         <button class="btn" id="btn-theme" type="button">Dark</button>
         <span class="pill" id="pill-user">Not signed in</span>
@@ -185,6 +186,22 @@
             <button class="btn btn-primary" type="submit">Create Delegation</button>
           </form>
         </div>
+      </div>
+
+      <div class="card hidden" id="card-roster-issues" style="border-left:3px solid var(--accent);">
+        <div class="card-header">
+          <div>
+            <div class="card-title">On-Call Roster Resolution &amp; Highlighted Issues (1-Click Fix)</div>
+            <div class="muted">ServiceNow on-call responders mapped to missing-human agents are staged below. Resolve highlighted IdP or escalation issues with one click before binding.</div>
+          </div>
+          <span class="badge badge-warn" id="badge-roster-issue-count">0 items</span>
+        </div>
+        <table>
+          <thead>
+            <tr><th>Severity</th><th>Schedule &amp; Responder</th><th>Issue / Status &amp; Affected Agents</th><th>1-Click Resolution</th></tr>
+          </thead>
+          <tbody id="tbl-roster-issues"></tbody>
+        </table>
       </div>
 
       <div class="card">

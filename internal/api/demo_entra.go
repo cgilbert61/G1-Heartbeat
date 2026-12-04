@@ -94,7 +94,7 @@ func (s *Server) handleDemoImportEntra(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.conns.UpsertConfig(r.Context(), p.OperatorID, connectors.Config{
 		SourceID:                 demoEntraSourceID,
 		VendorID:                 "entra",
-		DisplayName:              "Works with Microsoft Entra ID (Demo)",
+		DisplayName:              "Microsoft Entra ID (Demo)",
 		Enabled:                  true,
 		APIBaseURL:               baseURL,
 		PollIntervalSeconds:      60,
