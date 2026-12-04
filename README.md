@@ -63,6 +63,20 @@ Full step-by-step operator and auditor runbook: **[docs/operator_workflows.md](d
   <img src="docs/assets/G1-Heartbeat-Demo-5-Evidence.png" alt="G1 Heartbeat - WORM Evidence Vault Verification" width="100%" />
 </p>
 
+### 6. On-Call Roster Connectors & ServiceNow Table API Mapping (`Tab 3`)
+> Dedicated 5-vendor On-Call Roster section (`PagerDuty`, `incident.io`, `Rootly`, `FireHydrant`, `ServiceNow`) with `signal_class: oncall_roster`, write-only `env://` secret refs, and dynamic ServiceNow `extra_config` Table API mapping (`table_name`, `schedule_field`, `user_field`, `start_field`, `end_field`, `escalation_table`).
+
+<p align="center">
+  <img src="docs/assets/G1-Heartbeat-Demo-6-OnCall-Roster-Connectors.png" alt="G1 Heartbeat - On-Call Roster Connectors and ServiceNow Configuration" width="100%" />
+</p>
+
+### 7. Entra ID + ServiceNow On-Call Resolution & 1-Click Fix (`Tab 2`)
+> Missing-human Entra ID agents are automatically mapped to live ServiceNow on-call responders (staged with zero authority) and surfaced with 1-click resolution actions proving **IdP Wins Always** (`BLOCKED · IDP WINS` failover to escalation target) and **`oncall-idp` AND Conjunction** (`BLOCKED · AND POLICY`). Full walkthrough: **[docs/demo_walkthrough_entra_servicenow.md](docs/demo_walkthrough_entra_servicenow.md)**.
+
+<p align="center">
+  <img src="docs/assets/G1-Heartbeat-Demo-7-OnCall-Roster-Issues.png" alt="G1 Heartbeat - On-Call Roster Resolution and 1-Click Fix" width="100%" />
+</p>
+
 ---
 
 ## Architectural Fences & Spec Invariants (Non-Negotiable)
@@ -72,12 +86,7 @@ Full step-by-step operator and auditor runbook: **[docs/operator_workflows.md](d
 - **Dual-Copy Entitlement Intersection & TTL Policy**: At grant mint, G1 Heartbeat intersects **both** entitlement copies — the delegation's entitlements (registration ceiling) AND the heartbeat record's entitlements (live set) — plus standing class allowed scopes and requested scopes. Default grant TTL is **120 seconds** (COMBINE default); the **15-minute ceiling** (`900s`) is documented shift-change headroom claimed per standing class, never by habit.
 - **Zero-Dependency WAL-First Single-Node Store**: v1 is strictly **one node, single-writer** (no HA implied in Kubernetes or Helm manifests), backed by a zero-dependency pure-Go `storage.Backend` interface. The signed append-only NDJSON evidence log (`evidence.ndjson`) is the write-ahead source of truth; `state.json` is a snapshot rebuilt deterministically by replay after a crash.
 - **Overlapping Ed25519 Key Rotation**: G1 Heartbeat stores no customer credentials; its own Ed25519 signing keys are its only secret. Rotating keys (`POST /v1/keys/rotate`) publishes both the new active key and retired-verifying public keys at `GET /v1/public-keys` so in-flight grants and historical evidence log segments continue to verify until they age out.
-- **Non-Negotiable Authority Model & Nominative Naming**: No integration ships in a form where an agent holds standing authority of its own. Vendor names are used nominatively (*"Works with \<Vendor\>"*); no vendor logos ship in this repository.
-
-## Pre-Release Gates & v1.1 Roadmap
-
-- **Counsel & Naming Gates**: (1) Okta Integration Network distribution-terms clearance before public claim of Okta support, (2) AffirmedID patent freedom-to-operate review by counsel, (3) "G1 Heartbeat" trademark/naming check before going public. See [docs/connectors.md](docs/connectors.md).
-- **v1.1 Roadmap — Operator OIDC**: Local institutional accounts stand for v1; operator SSO/OIDC login against the customer's own identity provider is planned for v1.1.
+- **Non-Negotiable Authority Model & Nominative Naming**: No integration ships in a form where an agent holds standing authority of its own. Vendor names are used nominatively; no vendor logos ship in this repository.
 
 ---
 

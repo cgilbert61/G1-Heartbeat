@@ -48,6 +48,12 @@ Open **`http://localhost:8080`** in your browser and sign in with your local ope
 
 ## Step 3 — Resolve Highlighted Issues in One Click
 
+### On-Call Roster Resolution & 1-Click Fix (`Tab 2`)
+
+<p align="center">
+  <img src="assets/G1-Heartbeat-Demo-7-OnCall-Roster-Issues.png" alt="G1 Heartbeat - On-Call Roster Resolution and 1-Click Fix" width="100%" />
+</p>
+
 At the top of **Tab 2**, the **On-Call Roster Resolution & Highlighted Issues (1-Click Fix)** card displays each discrepancy alongside its affected agents:
 
 1. **Resolve `BLOCKED · IDP WINS` (`SNOW-LEGACY-ONCALL`)**:
@@ -71,6 +77,10 @@ At the top of **Tab 2**, the **On-Call Roster Resolution & Highlighted Issues (1
   - View the visually separated **Identity & PAM Heartbeat Connectors (10 Vendors)** and **On-Call Roster Connectors (5 Vendors: PagerDuty, incident.io, Rootly, FireHydrant, ServiceNow)** sections.
   - Try selecting **ServiceNow** in the **Configure On-Call Roster Source** form (or clicking **`Load ServiceNow Demo Config`**) to inspect the 6 dynamic `extra_config` Table API fields.
   - View **Staged On-Call Schedules** and use **`Bind to Agent`** to bind any schedule manually in Tab 2.
+
+<p align="center">
+  <img src="assets/G1-Heartbeat-Demo-6-OnCall-Roster-Connectors.png" alt="G1 Heartbeat - On-Call Roster Connectors and ServiceNow Configuration" width="100%" />
+</p>
 - **Tab 4 (`Grants & Verifier`)**: Mint a single-use grant for one of the roster-backed delegations — its expiry is automatically clamped to `min(requested_ttl, class_max_grant_ttl, heartbeat_expires_at, shift.window_end)`.
 - **Tab 5 (`Evidence & Audit`)**: Click **`Verify Hash Chain & Signatures`** to cryptographically verify all WORM records, including `roster.schedule_staged`, `roster.duty_assumed`, and `roster.duty_relinquished` RFC 8417 SET payloads.
 
