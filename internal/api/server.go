@@ -16,23 +16,25 @@ import (
 	"github.com/cgilbert61/G1-Heartbeat/internal/grants"
 	"github.com/cgilbert61/G1-Heartbeat/internal/heartbeat"
 	"github.com/cgilbert61/G1-Heartbeat/internal/registry"
+	"github.com/cgilbert61/G1-Heartbeat/internal/roster"
 	"github.com/cgilbert61/G1-Heartbeat/internal/storage"
 	"github.com/cgilbert61/G1-Heartbeat/internal/ui"
 )
 
-// Server wires all five G1 Heartbeat components, the 10-vendor connector manager,
-// RBAC auth, Prometheus metrics, and the embedded G1 UI into one HTTP mux.
+// Server wires all five G1 Heartbeat components, the connector manager,
+// roster service, RBAC auth, Prometheus metrics, and the embedded G1 UI into one HTTP mux.
 type Server struct {
-	store   storage.Backend
-	keys    *crypto.KeyRing
-	reg     *registry.Service
-	hb      *heartbeat.Engine
-	gr      *grants.Service
-	ev      *evidence.Logger
-	conns   *connectors.Manager
-	auth    *auth.Service
-	profile string
-	mux     *http.ServeMux
+	store     storage.Backend
+	keys      *crypto.KeyRing
+	reg       *registry.Service
+	hb        *heartbeat.Engine
+	gr        *grants.Service
+	ev        *evidence.Logger
+	conns     *connectors.Manager
+	rosterSvc *roster.Service
+	auth      *auth.Service
+	profile   string
+	mux       *http.ServeMux
 }
 
 // NewServer creates the HTTP server handler.
@@ -61,6 +63,11 @@ func NewServer(
 	}
 	s.routes()
 	return s
+}
+
+// SetRosterService attaches the roster.Service for schedule & responder endpoints.
+func (s *Server) SetRosterService(rs *roster.Service) {
+	s.rosterSvc = rs
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -119,12 +126,16 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/signals/webhook/{vendor}", s.handleInboundSignal)
 	s.mux.HandleFunc("POST /v1/signals/syslog/{vendor}", s.handleInboundSignal)
 
-	// Connectors Catalog & Per-Source Config (10 Vendors)
+	// Connectors Catalog & Per-Source Config (10 IdP/PAM + 5 On-Call Roster)
 	s.mux.HandleFunc("GET /v1/connectors/catalog", s.auth.RequireRoles(allRoles, s.handleConnectorCatalog))
 	s.mux.HandleFunc("GET /v1/connectors", s.auth.RequireRoles(allRoles, s.handleListConnectors))
 	s.mux.HandleFunc("POST /v1/connectors", s.auth.RequireRoles(adminOnly, s.handleUpsertConnector))
 	s.mux.HandleFunc("POST /v1/connectors/{id}/sync", s.auth.RequireRoles(mutRoles, s.handleSyncConnector))
 	s.mux.HandleFunc("DELETE /v1/connectors/{id}", s.auth.RequireRoles(adminOnly, s.handleDeleteConnector))
+
+	// On-Call Roster Schedules & Live States
+	s.mux.HandleFunc("GET /v1/roster/schedules", s.auth.RequireRoles(allRoles, s.handleListRosterSchedules))
+	s.mux.HandleFunc("GET /v1/roster/states", s.auth.RequireRoles(allRoles, s.handleListRosterStates))
 
 	// Interactive Demo: Mock Entra ID 100-agent paged import + Reset Demo
 	s.mux.HandleFunc("GET /v1/demo/mock-entra/v1.0/servicePrincipals", s.handleMockEntraAgents)
@@ -308,7 +319,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"authority_deaths":      diedGrants,
 		"active_delegations":    activeDels,
 		"configured_connectors": len(cfgs),
-		"catalog_connectors":    len(s.conns.Catalog()),
+		"catalog_connectors":    len(s.conns.AllCatalog()),
 		"active_sinks":          activeSinks,
 		"evidence_valid":        ver != nil && ver.Valid,
 		"evidence_total":        ver.TotalRecords,
@@ -477,7 +488,33 @@ func (s *Server) handleInboundSignal(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleConnectorCatalog(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"catalog": s.conns.Catalog()})
+	writeJSON(w, http.StatusOK, map[string]any{"catalog": s.conns.AllCatalog()})
+}
+
+func (s *Server) handleListRosterSchedules(w http.ResponseWriter, r *http.Request) {
+	if s.rosterSvc == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"schedules": []any{}})
+		return
+	}
+	list, err := s.rosterSvc.ListSchedules(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"schedules": list})
+}
+
+func (s *Server) handleListRosterStates(w http.ResponseWriter, r *http.Request) {
+	if s.rosterSvc == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"states": []any{}})
+		return
+	}
+	list, err := s.rosterSvc.ListRosterStates(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"states": list})
 }
 
 func (s *Server) handleListConnectors(w http.ResponseWriter, r *http.Request) {

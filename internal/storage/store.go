@@ -45,6 +45,8 @@ type StateSnapshot struct {
 	Grants               map[string]json.RawMessage `json:"grants"`
 	EvidenceDestinations map[string]json.RawMessage `json:"evidence_destinations"`
 	Operators            map[string]json.RawMessage `json:"operators"`
+	RosterSchedules      map[string]json.RawMessage `json:"roster_schedules"` // key: source_id + "\x00" + schedule_id
+	RosterStates         map[string]json.RawMessage `json:"roster_states"`    // key: source_id + "\x00" + schedule_id + "\x00" + position
 }
 
 // Store is the v1 single-node, single-writer, zero-dependency pure-Go embedded store.
@@ -128,6 +130,8 @@ func newEmptySnapshot() StateSnapshot {
 		Grants:               map[string]json.RawMessage{},
 		EvidenceDestinations: map[string]json.RawMessage{},
 		Operators:            map[string]json.RawMessage{},
+		RosterSchedules:      map[string]json.RawMessage{},
+		RosterStates:         map[string]json.RawMessage{},
 	}
 }
 
@@ -155,6 +159,12 @@ func ensureMaps(st *StateSnapshot) {
 	}
 	if st.Operators == nil {
 		st.Operators = map[string]json.RawMessage{}
+	}
+	if st.RosterSchedules == nil {
+		st.RosterSchedules = map[string]json.RawMessage{}
+	}
+	if st.RosterStates == nil {
+		st.RosterStates = map[string]json.RawMessage{}
 	}
 }
 

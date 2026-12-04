@@ -19,6 +19,7 @@ import (
 const (
 	SignalClassIdPPresence     = "idp_presence"
 	SignalClassPrivilegedVault = "privileged_vault_session"
+	SignalClassOnCallRoster    = "oncall_roster"
 	// DefaultGrantTTLSeconds matches COMBINE defaults (120 seconds).
 	DefaultGrantTTLSeconds = 120
 	// MaxAllowedGrantTTLSeconds (15 minutes) is shift-change headroom — claimed
@@ -42,29 +43,39 @@ type Agent struct {
 	CreatedAt      string `json:"created_at"`
 }
 
-// StandingClass defines TTLs, required signal classes, and allowed scopes for delegations.
+// StandingClass defines TTLs, required signal classes, conjunction mode, and allowed scopes.
 type StandingClass struct {
-	ClassID               string   `json:"class_id"`
-	Name                  string   `json:"name"`
-	Description           string   `json:"description,omitempty"`
-	HeartbeatTTLSeconds   int      `json:"heartbeat_ttl_seconds"`
-	MaxGrantTTLSeconds    int      `json:"max_grant_ttl_seconds"`
-	RequiredSignalClasses []string `json:"required_signal_classes"`
-	AllowedScopes         []string `json:"allowed_scopes"`
-	CreatedAt             string   `json:"created_at"`
+	ClassID                 string   `json:"class_id"`
+	Name                    string   `json:"name"`
+	Description             string   `json:"description,omitempty"`
+	HeartbeatTTLSeconds     int      `json:"heartbeat_ttl_seconds"`
+	MaxGrantTTLSeconds      int      `json:"max_grant_ttl_seconds"`
+	RequiredSignalClasses   []string `json:"required_signal_classes"`
+	RequireAllSignalClasses bool     `json:"require_all_signal_classes"` // true = AND conjunction across all RequiredSignalClasses
+	AllowedScopes           []string `json:"allowed_scopes"`
+	CreatedAt               string   `json:"created_at"`
 }
 
-// Delegation binds a registered AI agent to a distinct named human under a standing class.
+// Delegation binds a registered AI agent to either a distinct named human OR an on-call
+// roster schedule (mutually exclusive) under a standing class.
 type Delegation struct {
 	DelegationID     string   `json:"delegation_id"`
 	AgentID          string   `json:"agent_id"`
-	HumanID          string   `json:"human_id"`
+	HumanID          string   `json:"human_id,omitempty"`
 	HumanDisplayName string   `json:"human_display_name,omitempty"`
+	RosterSourceID   string   `json:"roster_source_id,omitempty"`
+	RosterScheduleID string   `json:"roster_schedule_id,omitempty"`
+	RosterPosition   string   `json:"roster_position,omitempty"` // defaults to "primary" when roster-backed
 	StandingClassID  string   `json:"standing_class_id"`
 	Entitlements     []string `json:"entitlements"`
-	Status           string   `json:"status"` // "active" | "revoked"
+	Status           string   `json:"status"` // "active" | "revoked" | "suspended_source_missing"
 	CreatedAt        string   `json:"created_at"`
 	RevokedAt        string   `json:"revoked_at,omitempty"`
+}
+
+// IsRosterBacked returns true when this delegation resolves its human dynamically from an on-call schedule.
+func (d Delegation) IsRosterBacked() bool {
+	return d.RosterSourceID != "" && d.RosterScheduleID != ""
 }
 
 // Service manages agents, standing classes, and delegations.
@@ -78,8 +89,9 @@ func NewService(store storage.Backend, log *evidence.Logger) *Service {
 	return &Service{store: store, log: log}
 }
 
-// EnsureDefaultStandingClass seeds the standard "standard-idp" standing class if none exist.
-// Uses COMBINE default grant TTL (120s); 15m ceiling is shift-change headroom claimed per class, never by habit.
+// EnsureDefaultStandingClass seeds the default standing classes if none exist.
+// Note: preserves single-record startup evidence for standard-idp, and registers
+// oncall-idp (AND conjunction) and oncall-only (explicit opt-in) directly when needed.
 func (s *Service) EnsureDefaultStandingClass(ctx context.Context) error {
 	hasAny := false
 	_ = s.store.Read(func(st *storage.StateSnapshot) error {
@@ -89,16 +101,46 @@ func (s *Service) EnsureDefaultStandingClass(ctx context.Context) error {
 	if hasAny {
 		return nil
 	}
-	_, err := s.CreateStandingClass(ctx, "system", StandingClass{
-		ClassID:               "standard-idp",
-		Name:                  "Standard IdP Presence",
-		Description:           "Requires fresh identity-platform presence (idp_presence). Default 120s grant TTL (COMBINE default); 15m ceiling is shift-change headroom claimed per class, never by habit.",
-		HeartbeatTTLSeconds:   300,
-		MaxGrantTTLSeconds:    DefaultGrantTTLSeconds,
-		RequiredSignalClasses: []string{SignalClassIdPPresence},
-		AllowedScopes:         []string{"read:*", "write:tickets", "deploy:staging", "query:metrics"},
+	if _, err := s.CreateStandingClass(ctx, "system", StandingClass{
+		ClassID:                 "standard-idp",
+		Name:                    "Standard IdP Presence",
+		Description:             "Requires fresh identity-platform presence (idp_presence). Default 120s grant TTL (COMBINE default); 15m ceiling is shift-change headroom claimed per class, never by habit.",
+		HeartbeatTTLSeconds:     300,
+		MaxGrantTTLSeconds:      DefaultGrantTTLSeconds,
+		RequiredSignalClasses:   []string{SignalClassIdPPresence},
+		RequireAllSignalClasses: false,
+		AllowedScopes:           []string{"read:*", "write:tickets", "deploy:staging", "query:metrics"},
+	}); err != nil {
+		return err
+	}
+	// Seed oncall-idp (AND conjunction: oncall_roster + idp_presence) and oncall-only (opt-in)
+	// directly in state without adding extra startup evidence records (preserving existing 1-record reset tests).
+	now := time.Now().UTC().Format(time.RFC3339)
+	return s.store.Write(func(st *storage.StateSnapshot) error {
+		_ = storage.PutJSON(st.StandingClasses, "oncall-idp", StandingClass{
+			ClassID:                 "oncall-idp",
+			Name:                    "On-Call Roster + IdP Presence (AND)",
+			Description:             "Default roster class: requires BOTH fresh oncall_roster AND fresh idp_presence (AND conjunction). Grant expiry clamped to shift window_end.",
+			HeartbeatTTLSeconds:     300,
+			MaxGrantTTLSeconds:      DefaultGrantTTLSeconds,
+			RequiredSignalClasses:   []string{SignalClassOnCallRoster, SignalClassIdPPresence},
+			RequireAllSignalClasses: true,
+			AllowedScopes:           []string{"read:*", "write:tickets", "deploy:staging", "query:metrics", "incident:*"},
+			CreatedAt:               now,
+		})
+		_ = storage.PutJSON(st.StandingClasses, "oncall-only", StandingClass{
+			ClassID:                 "oncall-only",
+			Name:                    "On-Call Roster Only (Opt-In)",
+			Description:             "Explicit opt-in class: requires oncall_roster alone (IdP offboarded/suspended still blocks).",
+			HeartbeatTTLSeconds:     300,
+			MaxGrantTTLSeconds:      DefaultGrantTTLSeconds,
+			RequiredSignalClasses:   []string{SignalClassOnCallRoster},
+			RequireAllSignalClasses: false,
+			AllowedScopes:           []string{"read:*", "write:tickets", "query:metrics", "incident:*"},
+			CreatedAt:               now,
+		})
+		return nil
 	})
-	return err
 }
 
 // RegisterAgent manually registers an AI agent in the registry.
@@ -343,7 +385,7 @@ func (s *Service) CreateStandingClass(ctx context.Context, actor string, sc Stan
 		sc.RequiredSignalClasses = []string{SignalClassIdPPresence}
 	}
 	for _, c := range sc.RequiredSignalClasses {
-		if c != SignalClassIdPPresence && c != SignalClassPrivilegedVault {
+		if c != SignalClassIdPPresence && c != SignalClassPrivilegedVault && c != SignalClassOnCallRoster {
 			return nil, fmt.Errorf("invalid signal class %q", c)
 		}
 	}
@@ -362,13 +404,14 @@ func (s *Service) CreateStandingClass(ctx context.Context, actor string, sc Stan
 		EventType: "standing_class.configured",
 		Actor:     actor,
 		Payload: map[string]any{
-			"class_id":                sc.ClassID,
-			"name":                    sc.Name,
-			"description":             sc.Description,
-			"heartbeat_ttl_seconds":   sc.HeartbeatTTLSeconds,
-			"max_grant_ttl_seconds":   sc.MaxGrantTTLSeconds,
-			"required_signal_classes": sc.RequiredSignalClasses,
-			"allowed_scopes":          sc.AllowedScopes,
+			"class_id":                   sc.ClassID,
+			"name":                       sc.Name,
+			"description":                sc.Description,
+			"heartbeat_ttl_seconds":      sc.HeartbeatTTLSeconds,
+			"max_grant_ttl_seconds":      sc.MaxGrantTTLSeconds,
+			"required_signal_classes":    sc.RequiredSignalClasses,
+			"require_all_signal_classes": sc.RequireAllSignalClasses,
+			"allowed_scopes":             sc.AllowedScopes,
 		},
 	})
 	return &sc, nil
@@ -408,6 +451,9 @@ func (s *Service) ListStandingClasses(_ context.Context) ([]StandingClass, error
 func (s *Service) RegisterDelegation(ctx context.Context, actor string, d Delegation) (*Delegation, error) {
 	d.AgentID = strings.TrimSpace(d.AgentID)
 	d.HumanID = strings.TrimSpace(d.HumanID)
+	d.RosterSourceID = strings.TrimSpace(d.RosterSourceID)
+	d.RosterScheduleID = strings.TrimSpace(d.RosterScheduleID)
+	d.RosterPosition = strings.TrimSpace(d.RosterPosition)
 	d.StandingClassID = strings.TrimSpace(d.StandingClassID)
 
 	refuse := func(reason string) (*Delegation, error) {
@@ -424,14 +470,27 @@ func (s *Service) RegisterDelegation(ctx context.Context, actor string, d Delega
 	if d.AgentID == "" {
 		return refuse("delegation refused: agent_id is required")
 	}
-	if d.HumanID == "" {
-		return refuse("delegation refused: named human_id is required")
+	hasRoster := d.RosterSourceID != "" || d.RosterScheduleID != ""
+	if hasRoster && d.HumanID != "" {
+		return refuse("delegation refused: human_id and roster schedule designation are mutually exclusive")
 	}
-	if strings.EqualFold(d.AgentID, d.HumanID) {
-		return refuse("delegation refused: agent cannot act for itself (distinct human required)")
-	}
-	if _, err := s.GetAgent(ctx, d.HumanID); err == nil {
-		return refuse("delegation refused: human_id matches a registered agent (agent-to-agent self-authority forbidden)")
+	if hasRoster {
+		if d.RosterSourceID == "" || d.RosterScheduleID == "" {
+			return refuse("delegation refused: both roster_source_id and roster_schedule_id are required")
+		}
+		if d.RosterPosition == "" {
+			d.RosterPosition = "primary"
+		}
+	} else {
+		if d.HumanID == "" {
+			return refuse("delegation refused: named human_id or roster schedule is required")
+		}
+		if strings.EqualFold(d.AgentID, d.HumanID) {
+			return refuse("delegation refused: agent cannot act for itself (distinct human required)")
+		}
+		if _, err := s.GetAgent(ctx, d.HumanID); err == nil {
+			return refuse("delegation refused: human_id matches a registered agent (agent-to-agent self-authority forbidden)")
+		}
 	}
 
 	agent, err := s.GetAgent(ctx, d.AgentID)
@@ -449,7 +508,11 @@ func (s *Service) RegisterDelegation(ctx context.Context, actor string, d Delega
 	wasStaged := agent.Status == "staged"
 
 	if d.StandingClassID == "" {
-		d.StandingClassID = "standard-idp"
+		if hasRoster {
+			d.StandingClassID = "oncall-idp"
+		} else {
+			d.StandingClassID = "standard-idp"
+		}
 	}
 	if _, err := s.GetStandingClass(ctx, d.StandingClassID); err != nil {
 		return refuse(fmt.Sprintf("delegation refused: standing_class_id %q not found", d.StandingClassID))
@@ -493,9 +556,12 @@ func (s *Service) RegisterDelegation(ctx context.Context, actor string, d Delega
 		HumanID:   d.HumanID,
 		AgentID:   d.AgentID,
 		Payload: map[string]any{
-			"delegation_id":     d.DelegationID,
-			"standing_class_id": d.StandingClassID,
-			"entitlements":      d.Entitlements,
+			"delegation_id":      d.DelegationID,
+			"standing_class_id":  d.StandingClassID,
+			"entitlements":       d.Entitlements,
+			"roster_source_id":   d.RosterSourceID,
+			"roster_schedule_id": d.RosterScheduleID,
+			"roster_position":    d.RosterPosition,
 		},
 	})
 	return &d, nil

@@ -15,44 +15,48 @@ import (
 	"github.com/cgilbert61/G1-Heartbeat/internal/evidence"
 	"github.com/cgilbert61/G1-Heartbeat/internal/heartbeat"
 	"github.com/cgilbert61/G1-Heartbeat/internal/registry"
+	"github.com/cgilbert61/G1-Heartbeat/internal/roster"
 	"github.com/cgilbert61/G1-Heartbeat/internal/ssf"
 	"github.com/cgilbert61/G1-Heartbeat/internal/storage"
 )
 
-// Manager owns the catalog of all 10 vendor connectors, persists per-source configs,
-// routes inbound push/webhook/syslog payloads, schedules polling loops, and runs
-// background agent inventory sync & reconciliation.
+// Manager owns the catalog of all 10 identity/PAM connectors and 5 on-call roster connectors,
+// persists per-source configs, routes inbound push/webhook/syslog payloads, schedules polling loops,
+// and runs background agent inventory & roster sync/reconciliation.
 type Manager struct {
-	store      storage.Backend
-	reg        *registry.Service
-	hb         *heartbeat.Engine
-	log        *evidence.Logger
-	ssfRecv    *ssf.Receiver
-	httpClient *http.Client
-	connectors map[string]Connector
-	mu         sync.RWMutex
-	syncMu     sync.Mutex
-	lastPoll   map[string]time.Time
-	syncStates map[string]*SyncStatus
-	onSuspend  func(ctx context.Context, humanID, reason string)
+	store       storage.Backend
+	reg         *registry.Service
+	hb          *heartbeat.Engine
+	log         *evidence.Logger
+	rosterSvc   *roster.Service
+	ssfRecv     *ssf.Receiver
+	httpClient  *http.Client
+	connectors  map[string]Connector // 10 IdP/PAM connectors
+	rosterConns map[string]Connector // 5 On-Call Roster connectors
+	mu          sync.RWMutex
+	syncMu      sync.Mutex
+	lastPoll    map[string]time.Time
+	syncStates  map[string]*SyncStatus
+	onSuspend   func(ctx context.Context, humanID, reason string)
 }
 
-// NewManager registers all 10 vendor connectors across Phases 0–3.
+// NewManager registers all 10 identity/PAM connectors and 5 on-call roster connectors.
 func NewManager(store storage.Backend, reg *registry.Service, hb *heartbeat.Engine, log *evidence.Logger, httpClient *http.Client) *Manager {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 8 * time.Second}
 	}
 	ssfRecv := ssf.NewReceiver(httpClient)
 	m := &Manager{
-		store:      store,
-		reg:        reg,
-		hb:         hb,
-		log:        log,
-		ssfRecv:    ssfRecv,
-		httpClient: httpClient,
-		connectors: make(map[string]Connector),
-		lastPoll:   make(map[string]time.Time),
-		syncStates: make(map[string]*SyncStatus),
+		store:       store,
+		reg:         reg,
+		hb:          hb,
+		log:         log,
+		ssfRecv:     ssfRecv,
+		httpClient:  httpClient,
+		connectors:  make(map[string]Connector),
+		rosterConns: make(map[string]Connector),
+		lastPoll:    make(map[string]time.Time),
+		syncStates:  make(map[string]*SyncStatus),
 	}
 
 	all := []Connector{
@@ -70,7 +74,25 @@ func NewManager(store storage.Backend, reg *registry.Service, hb *heartbeat.Engi
 	for _, c := range all {
 		m.connectors[c.Metadata().VendorID] = c
 	}
+
+	rosters := []Connector{
+		NewPagerDutyConnector(httpClient),
+		NewIncidentIOConnector(httpClient),
+		NewRootlyConnector(httpClient),
+		NewFireHydrantConnector(httpClient),
+		NewServiceNowConnector(httpClient),
+	}
+	for _, c := range rosters {
+		m.rosterConns[c.Metadata().VendorID] = c
+	}
 	return m
+}
+
+// SetRosterService wires the roster.Service for auto-staging schedules and reconciling shifts.
+func (m *Manager) SetRosterService(rs *roster.Service) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rosterSvc = rs
 }
 
 // SetSuspendHandler wires an optional callback (e.g., Grant Service's KillGrantsForHuman)
@@ -96,14 +118,44 @@ func (m *Manager) Catalog() []Metadata {
 	return out
 }
 
+// RosterCatalog returns sorted metadata for all 5 on-call roster connectors.
+func (m *Manager) RosterCatalog() []Metadata {
+	out := make([]Metadata, 0, len(m.rosterConns))
+	for _, c := range m.rosterConns {
+		out = append(out, c.Metadata())
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].VendorID < out[j].VendorID
+	})
+	return out
+}
+
+// AllCatalog returns all 15 connectors (10 IdP/PAM + 5 On-Call Roster).
+func (m *Manager) AllCatalog() []Metadata {
+	return append(m.Catalog(), m.RosterCatalog()...)
+}
+
 // GetConnector returns a vendor connector by vendor_id (accepts "cyberark" as alias for "idira").
 func (m *Manager) GetConnector(vendorID string) (Connector, bool) {
 	id := strings.ToLower(strings.TrimSpace(vendorID))
 	if id == "cyberark" {
 		id = "idira"
 	}
-	c, ok := m.connectors[id]
+	if c, ok := m.connectors[id]; ok {
+		return c, true
+	}
+	c, ok := m.rosterConns[id]
 	return c, ok
+}
+
+// GetRosterAdapter returns the RosterAdapter for a roster vendor_id.
+func (m *Manager) GetRosterAdapter(vendorID string) (roster.RosterAdapter, bool) {
+	c, ok := m.rosterConns[strings.ToLower(strings.TrimSpace(vendorID))]
+	if !ok {
+		return nil, false
+	}
+	a, ok := c.(roster.RosterAdapter)
+	return a, ok
 }
 
 // UpsertConfig persists a per-source connector configuration (storing only non-secret
@@ -114,7 +166,7 @@ func (m *Manager) UpsertConfig(ctx context.Context, actor string, cfg Config) (*
 	if cfg.VendorID == "cyberark" {
 		cfg.VendorID = "idira"
 	}
-	c, ok := m.connectors[cfg.VendorID]
+	c, ok := m.GetConnector(cfg.VendorID)
 	if !ok {
 		return nil, fmt.Errorf("unknown vendor_id %q", cfg.VendorID)
 	}
@@ -182,9 +234,15 @@ func (m *Manager) UpsertConfig(ctx context.Context, actor string, cfg Config) (*
 		},
 	})
 
-	// Automatically kick off background inventory sync without blocking config save
-	if cfg.Enabled && meta.AgentInventory != AgentInventoryNone && cfg.APIBaseURL != "" && m.reg != nil {
-		m.TriggerSyncAsync(cfg.SourceID)
+	// Automatically kick off background sync without blocking config save:
+	// - Roster connectors auto-load and stage their schedules
+	// - Agent inventory connectors enumerate staged agents
+	if cfg.Enabled && cfg.APIBaseURL != "" {
+		if meta.SignalClass == registry.SignalClassOnCallRoster && m.rosterSvc != nil {
+			m.TriggerSyncAsync(cfg.SourceID)
+		} else if meta.AgentInventory != AgentInventoryNone && m.reg != nil {
+			m.TriggerSyncAsync(cfg.SourceID)
+		}
 	}
 
 	redacted := m.redactConfig(cfg)
@@ -217,6 +275,10 @@ func (m *Manager) SyncSource(ctx context.Context, sourceID string) (*SyncStatus,
 		return nil, fmt.Errorf("unknown vendor %q", cfg.VendorID)
 	}
 	meta := conn.Metadata()
+	// Roster connectors stage schedules and resolve current primary shifts
+	if meta.SignalClass == registry.SignalClassOnCallRoster {
+		return m.syncRosterLocked(ctx, cfg, conn)
+	}
 	if meta.AgentInventory == AgentInventoryNone {
 		st := &SyncStatus{
 			SourceID:       cfg.SourceID,
@@ -356,15 +418,75 @@ func (m *Manager) SyncSource(ctx context.Context, sourceID string) (*SyncStatus,
 	return final, nil
 }
 
+// syncRosterLocked discovers schedules from a RosterAdapter, stages them with zero authority,
+// and resolves current primary shifts via rosterSvc.
+func (m *Manager) syncRosterLocked(ctx context.Context, cfg Config, conn Connector) (*SyncStatus, error) {
+	adapter, ok := conn.(roster.RosterAdapter)
+	if !ok {
+		return nil, fmt.Errorf("connector %q does not implement RosterAdapter", cfg.VendorID)
+	}
+	start := time.Now().UTC()
+	acfg := toAdapterConfig(cfg)
+	scheds, err := adapter.ListSchedules(ctx, acfg)
+	if err != nil {
+		st := &SyncStatus{
+			SourceID:       cfg.SourceID,
+			VendorID:       cfg.VendorID,
+			AgentInventory: "roster",
+			State:          "failed",
+			LastAttemptAt:  start.Format(time.RFC3339),
+			LastError:      err.Error(),
+		}
+		m.setSyncStatus(cfg.SourceID, st)
+		return st, err
+	}
+	stagedAdded := 0
+	if m.rosterSvc != nil {
+		stagedAdded, _ = m.rosterSvc.StageSchedules(ctx, cfg.SourceID, cfg.VendorID, scheds)
+		for _, sc := range scheds {
+			if rec, rErr := adapter.ResolveCurrent(ctx, acfg, sc.ScheduleID); rErr == nil && rec != nil {
+				_, _ = m.rosterSvc.ApplyRosterRecord(ctx, rec)
+			}
+		}
+	}
+	doneAt := time.Now().UTC().Format(time.RFC3339)
+	final := &SyncStatus{
+		SourceID:       cfg.SourceID,
+		VendorID:       cfg.VendorID,
+		AgentInventory: "roster",
+		State:          "succeeded",
+		PagesFetched:   1,
+		AgentsSeen:     len(scheds),
+		StagedAdded:    stagedAdded,
+		LastSuccessAt:  doneAt,
+		LastAttemptAt:  start.Format(time.RFC3339),
+	}
+	m.setSyncStatus(cfg.SourceID, final)
+	_, _ = m.log.Append(ctx, evidence.Record{
+		EventType:   "connector.sync_completed",
+		ConnectorID: cfg.SourceID,
+		SignalClass: registry.SignalClassOnCallRoster,
+		Payload: map[string]any{
+			"vendor_id":        cfg.VendorID,
+			"schedules_seen":   len(scheds),
+			"schedules_staged": stagedAdded,
+			"duration_ms":      time.Since(start).Milliseconds(),
+		},
+	})
+	return final, nil
+}
+
 // GetSyncStatus returns the current sync status for a configured source, dynamically
 // marking it stale when LastSuccessAt exceeds ReconcileIntervalSeconds (same rule as a stale heartbeat).
 func (m *Manager) GetSyncStatus(cfg Config) *SyncStatus {
 	conn, ok := m.GetConnector(cfg.VendorID)
 	inv := AgentInventoryNone
+	isRoster := false
 	if ok {
 		inv = conn.Metadata().AgentInventory
+		isRoster = conn.Metadata().SignalClass == registry.SignalClassOnCallRoster
 	}
-	if inv == AgentInventoryNone {
+	if inv == AgentInventoryNone && !isRoster {
 		return &SyncStatus{
 			SourceID:       cfg.SourceID,
 			VendorID:       cfg.VendorID,

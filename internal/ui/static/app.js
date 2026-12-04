@@ -61,7 +61,7 @@
       $('pill-user').textContent = `${me.email} (${me.role})`;
       $('login-modal').classList.add('hidden');
 
-      const [ov, hbs, ags, dels, cls, cat, conns, grs, evs, sinks] = await Promise.all([
+      const [ov, hbs, ags, dels, cls, cat, conns, rscheds, grs, evs, sinks] = await Promise.all([
         api('/v1/overview'),
         api('/v1/heartbeats'),
         api('/v1/agents'),
@@ -69,6 +69,7 @@
         api('/v1/standing-classes'),
         api('/v1/connectors/catalog'),
         api('/v1/connectors'),
+        api('/v1/roster/schedules'),
         api('/v1/grants'),
         api('/v1/evidence?limit=100'),
         api('/v1/evidence/destinations'),
@@ -94,7 +95,7 @@
       renderAgents(ags.agents || []);
       renderDelegations(dels.delegations || [], cls.standing_classes || []);
       catalog = cat.catalog || [];
-      renderConnectors(catalog, conns.connectors || []);
+      renderConnectors(catalog, conns.connectors || [], rscheds.schedules || []);
       renderGrants(grs.grants || []);
       renderEvidence(evs.records || [], sinks.destinations || []);
     } catch (e) {
@@ -170,16 +171,28 @@
   }
 
   function renderDelegations(dels, classes) {
+    const classMap = {};
+    (classes || []).forEach((c) => { classMap[c.class_id] = c; });
+    const policyLabel = (classId) => {
+      const c = classMap[classId];
+      if (!c) return '';
+      const joiner = c.require_all_signal_classes ? ' AND ' : ' OR ';
+      const expr = (c.required_signal_classes || []).join(joiner);
+      return `<span class="badge ${c.require_all_signal_classes ? 'badge-ok' : ''}" style="margin-left:4px;">${esc(expr)}</span>`;
+    };
     $('tbl-delegations').innerHTML = dels.length
       ? dels.map((d) => {
           let stBadge = '<span class="badge badge-ok">ACTIVE</span>';
           if (d.status === 'suspended_source_missing') stBadge = '<span class="badge badge-warn">SUSPENDED (SOURCE MISSING)</span>';
           else if (d.status !== 'active') stBadge = `<span class="badge badge-err">${esc(d.status.toUpperCase())}</span>`;
+          const target = d.roster_schedule_id
+            ? `<span class="badge badge-vault">ROSTER</span> ${esc(d.roster_source_id)}/${esc(d.roster_schedule_id)} (${esc(d.roster_position || 'primary')})`
+            : esc(d.human_id);
           return `<tr>
             <td class="mono">${esc(d.delegation_id)}</td>
             <td class="mono">${esc(d.agent_id)}</td>
-            <td class="mono">${esc(d.human_id)}</td>
-            <td><span class="badge">${esc(d.standing_class_id)}</span></td>
+            <td class="mono">${target}</td>
+            <td><span class="badge">${esc(d.standing_class_id)}</span>${policyLabel(d.standing_class_id)}</td>
             <td class="mono">${esc((d.entitlements || []).join(', '))}</td>
             <td>${stBadge}</td>
             <td>${d.status === 'active' ? `<button class="btn btn-danger" onclick="window.__revokeDel('${esc(d.delegation_id)}')">Revoke</button>` : '—'}</td>
@@ -187,30 +200,35 @@
         }).join('')
       : '<tr><td colspan="7" class="muted">No delegations registered.</td></tr>';
 
-    $('tbl-classes').innerHTML = classes.map((c) => `<tr>
-      <td class="mono">${esc(c.class_id)}</td>
-      <td>${esc(c.name)}</td>
-      <td class="mono tabular-nums">${c.heartbeat_ttl_seconds}s</td>
-      <td class="mono tabular-nums">${c.max_grant_ttl_seconds}s</td>
-      <td>${(c.required_signal_classes || []).map((s) => `<span class="badge ${s === 'idp_presence' ? 'badge-ok' : 'badge-vault'}">${esc(s)}</span>`).join(' ')}</td>
-      <td class="mono">${esc((c.allowed_scopes || []).join(', '))}</td>
-    </tr>`).join('');
+    $('tbl-classes').innerHTML = classes.map((c) => {
+      const joiner = c.require_all_signal_classes ? ' <strong>AND</strong> ' : ' ';
+      const sigBadges = (c.required_signal_classes || []).map((s) => `<span class="badge ${s === 'idp_presence' ? 'badge-ok' : 'badge-vault'}">${esc(s)}</span>`).join(joiner);
+      return `<tr>
+        <td class="mono">${esc(c.class_id)}</td>
+        <td>${esc(c.name)}</td>
+        <td class="mono tabular-nums">${c.heartbeat_ttl_seconds}s</td>
+        <td class="mono tabular-nums">${c.max_grant_ttl_seconds}s</td>
+        <td>${sigBadges}</td>
+        <td class="mono">${esc((c.allowed_scopes || []).join(', '))}</td>
+      </tr>`;
+    }).join('');
   }
 
-  function renderConnectors(cat, cfgs) {
+  function renderConnectors(cat, cfgs, rscheds) {
     const sel = $('conn-vendor');
     if (sel.options.length === 0) {
       sel.innerHTML = cat.map((c) => `<option value="${esc(c.vendor_id)}">${esc(c.display_name)}</option>`).join('');
     }
     $('connector-catalog').innerHTML = cat.map((c) => {
-      const sigBadge = c.signal_class === 'privileged_vault_session'
-        ? '<span class="badge badge-vault">privileged_vault_session</span>'
-        : '<span class="badge badge-ok">idp_presence</span>';
+      let sigBadge = '<span class="badge badge-ok">idp_presence</span>';
+      if (c.signal_class === 'privileged_vault_session') sigBadge = '<span class="badge badge-vault">privileged_vault_session</span>';
+      else if (c.signal_class === 'oncall_roster') sigBadge = '<span class="badge badge-vault">oncall_roster</span>';
       const modeBadge = c.is_polling
         ? '<span class="badge badge-warn">POLLING</span>'
         : `<span class="badge">${esc(c.transport_mode)} · ${c.published_latency_ms}ms (${c.latency_basis === 'design_target' ? 'design target' : 'measured'})</span>`;
       const invCls = c.agent_inventory === 'full' ? 'badge-ok' : (c.agent_inventory === 'partial' ? 'badge-warn' : '');
-      const invBadge = `<span class="badge ${invCls}">inventory: ${esc(c.agent_inventory)}</span>`;
+      const invLabel = c.signal_class === 'oncall_roster' ? 'roster catalog' : `inventory: ${c.agent_inventory}`;
+      const invBadge = `<span class="badge ${invCls}">${esc(invLabel)}</span>`;
       return `<div class="card" style="margin-bottom:0;">
         <div class="flex" style="justify-content:space-between;margin-bottom:6px;">
           <strong>${esc(c.display_name)}</strong>
@@ -220,6 +238,20 @@
         <div class="muted" style="font-size:12px;">${esc(c.capability_notes)}</div>
       </div>`;
     }).join('');
+
+    const rtbl = $('tbl-roster-schedules');
+    if (rtbl) {
+      rtbl.innerHTML = (rscheds || []).length
+        ? rscheds.map((s) => `<tr>
+            <td class="mono">${esc(s.source_id)} <span class="muted">(${esc(s.vendor_id)})</span></td>
+            <td class="mono">${esc(s.schedule_id)}</td>
+            <td>${esc(s.schedule_name)}</td>
+            <td class="mono">${esc(s.schedule_timezone)}</td>
+            <td><span class="badge ${s.status === 'bound' ? 'badge-ok' : 'badge-warn'}">${esc((s.status || 'staged').toUpperCase())}</span></td>
+            <td class="mono muted">${esc(s.last_synced_at || '—')}</td>
+          </tr>`).join('')
+        : '<tr><td colspan="6" class="muted">No on-call schedules staged yet. Configure any roster connector (PagerDuty, incident.io, Rootly, FireHydrant, ServiceNow) above.</td></tr>';
+    }
 
     $('tbl-connectors').innerHTML = cfgs.length
       ? cfgs.map((c) => {

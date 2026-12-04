@@ -7,12 +7,19 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/cgilbert61/G1-Heartbeat/internal/evidence"
 	"github.com/cgilbert61/G1-Heartbeat/internal/registry"
 	"github.com/cgilbert61/G1-Heartbeat/internal/storage"
+)
+
+const (
+	SignalClassIdPPresence     = registry.SignalClassIdPPresence
+	SignalClassPrivilegedVault = registry.SignalClassPrivilegedVault
+	SignalClassOnCallRoster    = registry.SignalClassOnCallRoster
 )
 
 // TransportMode explicitly labels how a signal arrived. Polling is always labelled polling.
@@ -117,7 +124,7 @@ func (e *Engine) Ingest(ctx context.Context, ev SignalEvent) (*State, error) {
 	if ev.VendorID == "" {
 		ev.VendorID = "custom"
 	}
-	if ev.SignalClass != registry.SignalClassIdPPresence && ev.SignalClass != registry.SignalClassPrivilegedVault {
+	if ev.SignalClass != registry.SignalClassIdPPresence && ev.SignalClass != registry.SignalClassPrivilegedVault && ev.SignalClass != registry.SignalClassOnCallRoster {
 		return nil, fmt.Errorf("invalid signal_class %q", ev.SignalClass)
 	}
 	if ev.OccurredAt.IsZero() {
@@ -282,6 +289,80 @@ func (e *Engine) CheckFreshness(_ context.Context, humanID string, allowedClasse
 		return nil, fmt.Errorf("human %q heartbeat is not fresh (status: %s)", humanID, sawRevokedOrStale)
 	}
 	return nil, fmt.Errorf("no heartbeat signal recorded for human %q", humanID)
+}
+
+// CheckAllFresh enforces AND conjunction across every signal class in requiredClasses.
+// Every required class must have a fresh, unexpired heartbeat for humanID.
+// Returns a composite State carrying the tightest ExpiresAt across all required classes.
+func (e *Engine) CheckAllFresh(ctx context.Context, humanID string, requiredClasses []string) (*State, error) {
+	if len(requiredClasses) == 0 {
+		return e.CheckFreshness(ctx, humanID, []string{registry.SignalClassIdPPresence})
+	}
+	var composite *State
+	for _, cls := range requiredClasses {
+		st, err := e.CheckFreshness(ctx, humanID, []string{cls})
+		if err != nil {
+			return nil, fmt.Errorf("required signal class %q not fresh for human %q: %w", cls, humanID, err)
+		}
+		if composite == nil {
+			cp := *st
+			composite = &cp
+		} else {
+			if st.ExpiresAt.Before(composite.ExpiresAt) {
+				composite.ExpiresAt = st.ExpiresAt
+				composite.RemainingSeconds = st.RemainingSeconds
+			}
+			// Prefer IdP entitlements if present on the IdP heartbeat
+			if cls == registry.SignalClassIdPPresence && len(st.Entitlements) > 0 {
+				composite.Entitlements = st.Entitlements
+			}
+		}
+	}
+	return composite, nil
+}
+
+// GetIdPStanding returns the highest-severity IdP presence/standing status recorded for humanID
+// ("offboarded", "suspended", "revoked", "fresh", "stale", or "unknown").
+// Used by the on-call roster resolver to enforce "IdP wins, always."
+func (e *Engine) GetIdPStanding(_ context.Context, humanID string) string {
+	var states []State
+	_ = e.store.Read(func(snap *storage.StateSnapshot) error {
+		for _, raw := range snap.Heartbeats {
+			var st State
+			if err := json.Unmarshal(raw, &st); err == nil &&
+				st.SignalClass == registry.SignalClassIdPPresence &&
+				strings.EqualFold(st.HumanID, humanID) {
+				states = append(states, st)
+			}
+		}
+		return nil
+	})
+	if len(states) == 0 {
+		return "unknown"
+	}
+	now := time.Now().UTC()
+	// Offboarded / suspended from IdP always takes precedence
+	for _, st := range states {
+		if st.Status == "offboarded" {
+			return "offboarded"
+		}
+	}
+	for _, st := range states {
+		if st.Status == "suspended" {
+			return "suspended"
+		}
+	}
+	for _, st := range states {
+		if st.Status == "fresh" && now.Before(st.ExpiresAt) {
+			return "fresh"
+		}
+	}
+	for _, st := range states {
+		if st.Status == "revoked" {
+			return "revoked"
+		}
+	}
+	return "stale"
 }
 
 // List returns all heartbeat states with live remaining TTL calculations.

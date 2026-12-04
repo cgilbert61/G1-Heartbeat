@@ -18,6 +18,7 @@ import (
 	"github.com/cgilbert61/G1-Heartbeat/internal/evidence"
 	"github.com/cgilbert61/G1-Heartbeat/internal/heartbeat"
 	"github.com/cgilbert61/G1-Heartbeat/internal/registry"
+	"github.com/cgilbert61/G1-Heartbeat/internal/roster"
 	"github.com/cgilbert61/G1-Heartbeat/internal/storage"
 )
 
@@ -83,12 +84,13 @@ type VerifyResponse struct {
 
 // Service mints, verifies, consumes, and kills per-execution grants.
 type Service struct {
-	store storage.Backend
-	keys  *crypto.KeyRing
-	reg   *registry.Service
-	hb    *heartbeat.Engine
-	log   *evidence.Logger
-	mu    sync.Mutex
+	store     storage.Backend
+	keys      *crypto.KeyRing
+	reg       *registry.Service
+	hb        *heartbeat.Engine
+	rosterSvc *roster.Service
+	log       *evidence.Logger
+	mu        sync.Mutex
 }
 
 // NewService constructs a Grant Service and wires heartbeat-loss death callbacks.
@@ -104,6 +106,19 @@ func NewService(store storage.Backend, keys *crypto.KeyRing, reg *registry.Servi
 		_, _ = s.KillGrantsForHuman(ctx, humanID, reason)
 	})
 	return s
+}
+
+// SetRosterService wires the roster.Service for dynamic schedule resolution,
+// shift-clamped expiry, and immediate grant termination on duty relinquishment.
+func (s *Service) SetRosterService(rs *roster.Service) {
+	s.mu.Lock()
+	s.rosterSvc = rs
+	s.mu.Unlock()
+	if rs != nil {
+		rs.SetRelinquishHandler(func(ctx context.Context, sourceID, scheduleID, humanID, reason string) {
+			_, _ = s.KillGrantsForSchedule(ctx, sourceID, scheduleID, humanID, reason)
+		})
+	}
 }
 
 // Mint issues a per-execution, single-use, scope-attenuated grant only while
@@ -147,9 +162,41 @@ func (s *Service) Mint(ctx context.Context, actor string, req MintRequest) (*Gra
 		return refuse(del.HumanID, "standing class not found")
 	}
 
-	hbState, err := s.hb.CheckFreshness(ctx, del.HumanID, sc.RequiredSignalClasses)
+	// Resolve effective human: static human_id OR dynamic on-call roster schedule
+	targetHumanID := del.HumanID
+	var shiftWindowEnd time.Time
+	if del.IsRosterBacked() {
+		if s.rosterSvc == nil {
+			return refuse("", "roster service not configured for roster-backed delegation")
+		}
+		rec, rErr := s.rosterSvc.ResolveActiveForSchedule(ctx, del.RosterSourceID, del.RosterScheduleID, del.RosterPosition)
+		if rErr != nil {
+			h := ""
+			if rec != nil {
+				h = rec.Person.HumanID
+			}
+			return refuse(h, rErr.Error())
+		}
+		targetHumanID = rec.Person.HumanID
+		shiftWindowEnd = rec.WindowEnd.UTC()
+		// Fence #4: resolved roster person still checked so an agent can never act for itself
+		if strings.EqualFold(del.AgentID, targetHumanID) {
+			return refuse(targetHumanID, "resolved roster person matches agent_id (self-authority forbidden)")
+		}
+		if _, err := s.reg.GetAgent(ctx, targetHumanID); err == nil {
+			return refuse(targetHumanID, "resolved roster person matches a registered agent (agent-to-agent self-authority forbidden)")
+		}
+	}
+
+	// Enforce standing class signal policy (AND conjunction when RequireAllSignalClasses == true)
+	var hbState *heartbeat.State
+	if sc.RequireAllSignalClasses {
+		hbState, err = s.hb.CheckAllFresh(ctx, targetHumanID, sc.RequiredSignalClasses)
+	} else {
+		hbState, err = s.hb.CheckFreshness(ctx, targetHumanID, sc.RequiredSignalClasses)
+	}
 	if err != nil {
-		return refuse(del.HumanID, err.Error())
+		return refuse(targetHumanID, err.Error())
 	}
 
 	// Entitlements at mint: intersect BOTH copies — the delegation's entitlements
@@ -176,7 +223,7 @@ func (s *Service) Mint(ctx context.Context, actor string, req MintRequest) (*Gra
 		}
 	}
 	if len(attenuated) == 0 {
-		return refuse(del.HumanID, "scope attenuation produced empty intersection")
+		return refuse(targetHumanID, "scope attenuation produced empty intersection")
 	}
 
 	now := time.Now().UTC()
@@ -188,8 +235,12 @@ func (s *Service) Mint(ctx context.Context, actor string, req MintRequest) (*Gra
 	if hbState.ExpiresAt.Before(expiresAt) {
 		expiresAt = hbState.ExpiresAt
 	}
+	// Shift-clamped expiry: no grant outlives the on-call shift window that minted it
+	if !shiftWindowEnd.IsZero() && shiftWindowEnd.Before(expiresAt) {
+		expiresAt = shiftWindowEnd
+	}
 	if !expiresAt.After(now) {
-		return refuse(del.HumanID, "heartbeat remaining TTL is exhausted")
+		return refuse(targetHumanID, "heartbeat or shift remaining TTL is exhausted")
 	}
 
 	activeKey := s.keys.Active()
@@ -198,7 +249,7 @@ func (s *Service) Mint(ctx context.Context, actor string, req MintRequest) (*Gra
 		GrantID:          grantID,
 		DelegationID:     del.DelegationID,
 		AgentID:          del.AgentID,
-		HumanID:          del.HumanID,
+		HumanID:          targetHumanID,
 		AttenuatedScopes: attenuated,
 		SignalClass:      hbState.SignalClass,
 		SourceID:         hbState.SourceID,
@@ -217,7 +268,7 @@ func (s *Service) Mint(ctx context.Context, actor string, req MintRequest) (*Gra
 		GrantID:          grantID,
 		DelegationID:     del.DelegationID,
 		AgentID:          del.AgentID,
-		HumanID:          del.HumanID,
+		HumanID:          targetHumanID,
 		AttenuatedScopes: attenuated,
 		SignalClass:      hbState.SignalClass,
 		SourceID:         hbState.SourceID,
@@ -321,9 +372,21 @@ func (s *Service) VerifyAndConsume(ctx context.Context, req VerifyRequest) (*Ver
 	if err != nil {
 		return deny(claims.HumanID, claims.AgentID, claims.GrantID, "standing class missing"), nil
 	}
-	if _, err := s.hb.CheckFreshness(ctx, claims.HumanID, sc.RequiredSignalClasses); err != nil {
+	if del.IsRosterBacked() && s.rosterSvc != nil {
+		if rec, rErr := s.rosterSvc.ResolveActiveForSchedule(ctx, del.RosterSourceID, del.RosterScheduleID, del.RosterPosition); rErr != nil || !strings.EqualFold(rec.Person.HumanID, claims.HumanID) {
+			_, _ = s.killSingleGrantLocked(ctx, claims.GrantID, "roster_duty_changed_at_act")
+			return deny(claims.HumanID, claims.AgentID, claims.GrantID, "on-call responder changed or duty ended"), nil
+		}
+	}
+	var checkErr error
+	if sc.RequireAllSignalClasses {
+		_, checkErr = s.hb.CheckAllFresh(ctx, claims.HumanID, sc.RequiredSignalClasses)
+	} else {
+		_, checkErr = s.hb.CheckFreshness(ctx, claims.HumanID, sc.RequiredSignalClasses)
+	}
+	if checkErr != nil {
 		_, _ = s.killSingleGrantLocked(ctx, claims.GrantID, "heartbeat_not_fresh_at_act")
-		return deny(claims.HumanID, claims.AgentID, claims.GrantID, "heartbeat not fresh: "+err.Error()), nil
+		return deny(claims.HumanID, claims.AgentID, claims.GrantID, "heartbeat not fresh: "+checkErr.Error()), nil
 	}
 
 	if req.Consume {
@@ -398,6 +461,61 @@ func (s *Service) Revoke(ctx context.Context, actor, grantID, reason string) err
 		Payload:     map[string]any{"status": "revoked", "reason": reason},
 	})
 	return nil
+}
+
+// KillGrantsForSchedule immediately terminates all active grants tied to a roster
+// schedule (or outgoing human on that schedule) on handoff or mid-shift removal.
+func (s *Service) KillGrantsForSchedule(ctx context.Context, sourceID, scheduleID, humanID, reason string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Find all delegations bound to (sourceID, scheduleID)
+	delIDs := map[string]bool{}
+	_ = s.store.Read(func(st *storage.StateSnapshot) error {
+		for id, raw := range st.Delegations {
+			var d registry.Delegation
+			if json.Unmarshal(raw, &d) == nil &&
+				d.RosterSourceID == sourceID &&
+				d.RosterScheduleID == scheduleID {
+				delIDs[id] = true
+			}
+		}
+		return nil
+	})
+
+	var killed []Grant
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	err := s.store.Write(func(st *storage.StateSnapshot) error {
+		for id, raw := range st.Grants {
+			var g Grant
+			if err := json.Unmarshal(raw, &g); err != nil {
+				continue
+			}
+			if g.Status == "active" && (delIDs[g.DelegationID] || (humanID != "" && strings.EqualFold(g.HumanID, humanID) && g.SourceID == sourceID)) {
+				g.Status = "died_heartbeat_loss"
+				g.DeathReason = reason
+				g.DiedAt = nowStr
+				killed = append(killed, g)
+				_ = storage.PutJSON(st.Grants, id, g)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	for _, g := range killed {
+		_, _ = s.log.Append(ctx, evidence.Record{
+			EventType:   "grant.died",
+			HumanID:     g.HumanID,
+			AgentID:     g.AgentID,
+			GrantID:     g.GrantID,
+			ConnectorID: sourceID,
+			SignalClass: g.SignalClass,
+			Payload:     map[string]any{"status": "died_heartbeat_loss", "reason": reason, "schedule_id": scheduleID},
+		})
+	}
+	return len(killed), nil
 }
 
 // KillGrantsForHuman immediately terminates all active grants for humanID when their

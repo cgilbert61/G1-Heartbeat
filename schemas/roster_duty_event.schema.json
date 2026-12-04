@@ -1,0 +1,169 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.g1163rt.ai/heartbeat/v1.1.0/roster_duty_event.schema.json",
+  "title": "G1 Heartbeat On-Call Roster Duty Event Payload",
+  "description": "WORM Evidence Record payload schema for RFC 8417 SSF/CAEP-shaped on-call duty-assumed and duty-relinquished events.",
+  "type": "object",
+  "required": [
+    "set_event_uri",
+    "set_jti",
+    "set_jwt",
+    "set_claims",
+    "reason",
+    "roster_record"
+  ],
+  "properties": {
+    "set_event_uri": {
+      "type": "string",
+      "enum": [
+        "https://schemas.g1163rt.ai/secevent/heartbeat/event-type/duty-assumed",
+        "https://schemas.g1163rt.ai/secevent/heartbeat/event-type/duty-relinquished"
+      ]
+    },
+    "set_jti": {
+      "type": "string",
+      "pattern": "^set_[0-9a-f]{20}$"
+    },
+    "set_jwt": {
+      "type": "string",
+      "description": "EdDSA (Ed25519) signed RFC 8417 Security Event Token (typ: secevent+jwt)."
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "set_claims": {
+      "type": "object",
+      "required": ["iss", "jti", "iat", "sub_id", "events"],
+      "properties": {
+        "iss": {
+          "type": "string",
+          "const": "https://g1163rt.ai/g1-heartbeat"
+        },
+        "jti": {
+          "type": "string",
+          "pattern": "^set_[0-9a-f]{20}$"
+        },
+        "iat": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sub_id": {
+          "type": "object",
+          "required": ["format", "email"],
+          "properties": {
+            "format": {
+              "type": "string",
+              "const": "email"
+            },
+            "email": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
+        },
+        "events": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "event_timestamp",
+              "reason",
+              "schedule_id",
+              "schedule_name",
+              "schedule_timezone",
+              "position",
+              "window_start",
+              "window_end",
+              "next_handoff_at",
+              "vendor_id",
+              "source_id",
+              "native_schedule_id"
+            ],
+            "properties": {
+              "event_timestamp": { "type": "integer", "minimum": 0 },
+              "reason": { "type": "string", "minLength": 1 },
+              "schedule_id": { "type": "string", "minLength": 1 },
+              "schedule_name": { "type": "string" },
+              "schedule_timezone": { "type": "string", "minLength": 1 },
+              "position": { "type": "string", "minLength": 1 },
+              "window_start": { "type": "string", "format": "date-time" },
+              "window_end": { "type": "string", "format": "date-time" },
+              "next_handoff_at": { "type": "string", "format": "date-time" },
+              "vendor_id": {
+                "type": "string",
+                "enum": ["pagerduty", "incident_io", "rootly", "firehydrant", "servicenow"]
+              },
+              "source_id": { "type": "string", "minLength": 1 },
+              "native_schedule_id": { "type": "string", "minLength": 1 }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "roster_record": {
+      "type": "object",
+      "required": [
+        "schedule_id",
+        "schedule_name",
+        "schedule_timezone",
+        "position",
+        "person",
+        "window_start",
+        "window_end",
+        "next_handoff_at",
+        "source"
+      ],
+      "properties": {
+        "schedule_id": { "type": "string", "minLength": 1 },
+        "schedule_name": { "type": "string" },
+        "schedule_timezone": { "type": "string", "minLength": 1 },
+        "position": { "type": "string", "minLength": 1 },
+        "person": {
+          "type": "object",
+          "required": ["human_id", "resolution_status"],
+          "properties": {
+            "human_id": { "type": "string" },
+            "email": { "type": "string" },
+            "display_name": { "type": "string" },
+            "native_user_id": { "type": "string" },
+            "resolution_status": {
+              "type": "string",
+              "enum": ["resolved", "unattached", "stale_idp_revoked"]
+            }
+          }
+        },
+        "window_start": { "type": "string", "format": "date-time" },
+        "window_end": { "type": "string", "format": "date-time" },
+        "next_handoff_at": { "type": "string", "format": "date-time" },
+        "escalation_order": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["level", "person"],
+            "properties": {
+              "level": { "type": "integer", "minimum": 1 },
+              "position": { "type": "string" },
+              "person": { "type": "object" }
+            }
+          }
+        },
+        "source": {
+          "type": "object",
+          "required": ["vendor_id", "source_id", "native_schedule_id"],
+          "properties": {
+            "vendor_id": { "type": "string" },
+            "source_id": { "type": "string" },
+            "native_schedule_id": { "type": "string" }
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": false
+}

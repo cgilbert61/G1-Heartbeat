@@ -21,6 +21,7 @@ import (
 	"github.com/cgilbert61/G1-Heartbeat/internal/grants"
 	"github.com/cgilbert61/G1-Heartbeat/internal/heartbeat"
 	"github.com/cgilbert61/G1-Heartbeat/internal/registry"
+	"github.com/cgilbert61/G1-Heartbeat/internal/roster"
 	"github.com/cgilbert61/G1-Heartbeat/internal/storage"
 	"github.com/cgilbert61/G1-Heartbeat/pkg/verifier"
 )
@@ -105,8 +106,11 @@ func runServe(args []string) {
 	must(reg.EnsureDefaultStandingClass(ctx))
 
 	hb := heartbeat.NewEngine(store, evLog, 5*time.Minute)
+	rosterSvc := roster.NewService(store, ring, hb, evLog)
 	gr := grants.NewService(store, ring, reg, hb, evLog)
+	gr.SetRosterService(rosterSvc)
 	connMgr := connectors.NewManager(store, reg, hb, evLog, nil)
+	connMgr.SetRosterService(rosterSvc)
 	connMgr.SetSuspendHandler(func(ctx context.Context, humanID, reason string) {
 		_, _ = gr.KillGrantsForHuman(ctx, humanID, reason)
 	})
@@ -133,9 +137,11 @@ func runServe(args []string) {
 	hb.StartSweeper(ctx, time.Second)
 	connMgr.StartPollers(ctx)
 
+	apiSrv := api.NewServer(store, ring, reg, hb, gr, evLog, connMgr, authSvc, *profile)
+	apiSrv.SetRosterService(rosterSvc)
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           api.NewServer(store, ring, reg, hb, gr, evLog, connMgr, authSvc, *profile),
+		Handler:           apiSrv,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

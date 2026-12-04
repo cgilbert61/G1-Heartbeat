@@ -64,7 +64,7 @@
       <nav class="nav-tabs" role="tablist">
         <button class="nav-tab active" data-tab="heartbeats" type="button">1. Heartbeats &amp; Live Standing <span class="nav-count tabular-nums" id="cnt-hb">0</span></button>
         <button class="nav-tab" data-tab="delegations" type="button">2. Delegations &amp; Standing Classes <span class="nav-count tabular-nums" id="cnt-del">0</span></button>
-        <button class="nav-tab" data-tab="connectors" type="button">3. Connectors (10 Vendors) <span class="nav-count tabular-nums" id="cnt-conn">10</span></button>
+        <button class="nav-tab" data-tab="connectors" type="button">3. Connectors (15 Vendors) <span class="nav-count tabular-nums" id="cnt-conn">15</span></button>
         <button class="nav-tab" data-tab="grants" type="button">4. Grants &amp; Verifier <span class="nav-count tabular-nums" id="cnt-gr">0</span></button>
         <button class="nav-tab" data-tab="evidence" type="button">5. Evidence Vault &amp; Sinks <span class="nav-count tabular-nums" id="cnt-ev">0</span></button>
       </nav>
@@ -176,7 +176,7 @@
         <div class="card-header"><div class="card-title">Active, Suspended &amp; Revoked Delegations</div></div>
         <table>
           <thead>
-            <tr><th>Delegation ID</th><th>Agent</th><th>Named Human</th><th>Standing Class</th><th>Entitlements</th><th>Status</th><th>Action</th></tr>
+            <tr><th>Delegation ID</th><th>Agent</th><th>Named Human / Roster Schedule</th><th>Standing Class &amp; Signal Policy</th><th>Entitlements</th><th>Status</th><th>Action</th></tr>
           </thead>
           <tbody id="tbl-delegations"></tbody>
         </table>
@@ -218,9 +218,21 @@
 
       <div class="card">
         <div class="card-header">
-          <div class="card-title">Supported Identity &amp; PAM Platforms (Transport, Latency, Signal Class &amp; Inventory Tier)</div>
+          <div class="card-title">Supported Identity, PAM &amp; On-Call Roster Platforms (Transport, Signal Class &amp; Inventory Tier)</div>
         </div>
         <div class="grid-3" id="connector-catalog"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">Staged On-Call Schedules (Zero Authority Until Bound to a Delegation)</div>
+        </div>
+        <table>
+          <thead>
+            <tr><th>Source</th><th>Schedule ID</th><th>Schedule Name</th><th>Timezone</th><th>Status</th><th>Last Synced</th></tr>
+          </thead>
+          <tbody id="tbl-roster-schedules"></tbody>
+        </table>
       </div>
 
       <div class="card">

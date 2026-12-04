@@ -77,14 +77,15 @@ func ReplayEvidenceLog(store Backend) (int, error) {
 				classID := strVal(rec.Payload, "class_id", "")
 				if classID != "" {
 					_ = PutJSON(st.StandingClasses, classID, map[string]any{
-						"class_id":                classID,
-						"name":                    strVal(rec.Payload, "name", classID),
-						"description":             strVal(rec.Payload, "description", ""),
-						"heartbeat_ttl_seconds":   intVal(rec.Payload, "heartbeat_ttl_seconds", 300),
-						"max_grant_ttl_seconds":   intVal(rec.Payload, "max_grant_ttl_seconds", 120),
-						"required_signal_classes": strSliceVal(rec.Payload, "required_signal_classes"),
-						"allowed_scopes":          strSliceVal(rec.Payload, "allowed_scopes"),
-						"created_at":              rec.Timestamp,
+						"class_id":                   classID,
+						"name":                       strVal(rec.Payload, "name", classID),
+						"description":                strVal(rec.Payload, "description", ""),
+						"heartbeat_ttl_seconds":      intVal(rec.Payload, "heartbeat_ttl_seconds", 300),
+						"max_grant_ttl_seconds":      intVal(rec.Payload, "max_grant_ttl_seconds", 120),
+						"required_signal_classes":    strSliceVal(rec.Payload, "required_signal_classes"),
+						"require_all_signal_classes": boolVal(rec.Payload, "require_all_signal_classes"),
+						"allowed_scopes":             strSliceVal(rec.Payload, "allowed_scopes"),
+						"created_at":                 rec.Timestamp,
 					})
 				}
 			case "delegation.registered":
@@ -97,9 +98,27 @@ func ReplayEvidenceLog(store Backend) (int, error) {
 						"human_display_name": strVal(rec.Payload, "human_display_name", ""),
 						"standing_class_id":  strVal(rec.Payload, "standing_class_id", "standard-idp"),
 						"entitlements":       strSliceVal(rec.Payload, "entitlements"),
+						"roster_source_id":   strVal(rec.Payload, "roster_source_id", ""),
+						"roster_schedule_id": strVal(rec.Payload, "roster_schedule_id", ""),
+						"roster_position":    strVal(rec.Payload, "roster_position", ""),
 						"status":             "active",
 						"created_at":         rec.Timestamp,
 					})
+				}
+			case "roster.schedule_staged":
+				schedID := strVal(rec.Payload, "schedule_id", "")
+				if schedID != "" && rec.ConnectorID != "" {
+					key := rec.ConnectorID + "\x00" + schedID
+					_ = PutJSON(st.RosterSchedules, key, rec.Payload)
+				}
+			case "roster.duty_assumed":
+				if rr, ok := rec.Payload["roster_record"].(map[string]any); ok {
+					schedID := strVal(rr, "schedule_id", "")
+					pos := strVal(rr, "position", "primary")
+					if schedID != "" && rec.ConnectorID != "" {
+						key := rec.ConnectorID + "\x00" + schedID + "\x00" + pos
+						_ = PutJSON(st.RosterStates, key, rr)
+					}
 				}
 			case "delegation.revoked":
 				delID := strVal(rec.Payload, "delegation_id", "")
