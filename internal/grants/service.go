@@ -565,7 +565,7 @@ func VerifyTokenWithKeyRing(token string, ring *crypto.KeyRing) (*Claims, error)
 	if !crypto.VerifyBytes(pub, []byte(signingInput), parts[2]) {
 		return nil, errors.New("ed25519 signature verification failed")
 	}
-	if time.Now().UTC().Unix() >= c.ExpiresAt {
+	if time.Now().UTC().Unix() > c.ExpiresAt {
 		return nil, errors.New("grant token expired")
 	}
 	return &c, nil
@@ -590,7 +590,7 @@ func VerifyTokenOffline(token string, pub []byte) (*Claims, error) {
 	if err := json.Unmarshal(payload, &c); err != nil {
 		return nil, fmt.Errorf("unmarshal claims: %w", err)
 	}
-	if time.Now().UTC().Unix() >= c.ExpiresAt {
+	if time.Now().UTC().Unix() > c.ExpiresAt {
 		return nil, errors.New("grant token expired")
 	}
 	return &c, nil

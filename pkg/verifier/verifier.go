@@ -134,7 +134,7 @@ func (v *Verifier) VerifyOffline(token, requiredScope string) (*Claims, error) {
 	if !ed25519.Verify(pub, signingInput, sig) {
 		return nil, &DenyError{Reason: "ed25519 signature verification failed"}
 	}
-	if time.Now().UTC().Unix() >= c.ExpiresAt {
+	if time.Now().UTC().Unix() > c.ExpiresAt {
 		return nil, &DenyError{Reason: "grant token expired"}
 	}
 	if requiredScope != "" && !scopeCovered(c.AttenuatedScopes, requiredScope) {

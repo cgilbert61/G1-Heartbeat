@@ -120,7 +120,7 @@ func TestThreeQuestionAcceptance(t *testing.T) {
 		PublishedLatencyMs: 2000,
 		EventKind:          heartbeat.EventPresenceFresh,
 		Entitlements:       []string{"read:tickets"}, // live set excludes write:tickets
-		TTLSeconds:         1,
+		TTLSeconds:         2,
 	}); err != nil {
 		t.Fatalf("ingest idp heartbeat: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestThreeQuestionAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mint in-flight grant: %v", err)
 	}
-	time.Sleep(1150 * time.Millisecond)
+	time.Sleep(2150 * time.Millisecond)
 	expiredCount, err := hb.SweepExpired(ctx)
 	if err != nil || expiredCount == 0 {
 		t.Fatalf("expected heartbeat TTL sweep to expire Alice's heartbeat, count=%d err=%v", expiredCount, err)

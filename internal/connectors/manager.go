@@ -31,6 +31,7 @@ type Manager struct {
 	httpClient *http.Client
 	connectors map[string]Connector
 	mu         sync.RWMutex
+	syncMu     sync.Mutex
 	lastPoll   map[string]time.Time
 	syncStates map[string]*SyncStatus
 	onSuspend  func(ctx context.Context, humanID, reason string)
@@ -204,6 +205,9 @@ func (m *Manager) TriggerSyncAsync(sourceID string) {
 // Failed syncs change nothing (preserving existing staged/active agents, delegations,
 // and LastSuccessAt). Every sync writes its counts to the Evidence Log.
 func (m *Manager) SyncSource(ctx context.Context, sourceID string) (*SyncStatus, error) {
+	m.syncMu.Lock()
+	defer m.syncMu.Unlock()
+
 	cfg, err := m.loadRawConfig("", sourceID)
 	if err != nil {
 		return nil, fmt.Errorf("connector source %q not found", sourceID)
