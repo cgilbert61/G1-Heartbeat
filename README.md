@@ -55,7 +55,7 @@ G1 Heartbeat is an open-source (Apache 2.0) agent authority management module wr
 - `schemas/` — Draft 2020-12 JSON Schemas (`grant.schema.json`, `evidence_record.schema.json`) and `CHANGELOG.md`
 - `tests/` & `benchmarks/` — Three-Question Acceptance Test, 10-vendor contract tests, RBAC/WORM security tests, and Go benchmarks
 - `deploy/helm/g1-heartbeat/` & `k8s/` & `Dockerfile` — Single-binary container, Kubernetes, and Helm manifests
-- `docs/` — [G1 Institutional UI Design Standard](docs/g1_ui_design_standard.md) and [10-Vendor Connector & Legal-Gate Matrix](docs/connectors.md)
+- `docs/` — [Operator & Auditor Workflows](docs/operator_workflows.md), [G1 Institutional UI Design Standard](docs/g1_ui_design_standard.md), [10-Vendor Connector & Legal-Gate Matrix](docs/connectors.md), and [Federal DevSecOps Compliance Report](docs/federal_devsecops_compliance_report.md)
 
 ---
 
