@@ -26,6 +26,10 @@ Use this workflow to demonstrate paged agent discovery, staged zero-authority on
 3. **Bulk Confirm & Bind (90 Bound / 10 Held)**:
    - On **Tab 2 → Agent Catalog**, verify the default Standing Class (`standard-idp`) and Entitlements (`read:tickets,write:tickets`) in the Delegation form above, then click **`Confirm & Bind All with Email`**.
    - Result: **90 agents** with valid sponsor emails transition `staged` → `active` with delegations recorded; **10 agents** without an email remain **`HELD (NO EMAIL)`** with zero authority.
+
+<p align="center">
+  <img src="assets/G1-Heartbeat-Demo-2-Catalog-BulkBind.png" alt="Agent Catalog Bulk Bind and Held Agents" width="100%" />
+</p>
 4. **Assign an Email to a Held Agent**:
    - In any **`HELD (NO EMAIL)`** row, type a valid email (e.g., `shift.lead@contoso.example`) into the inline **Sponsor Hint** box and click **`Save`**.
    - Click **`Confirm & Bind`** on that row (or click **`Confirm & Bind All with Email`** again) to activate it.
@@ -56,6 +60,10 @@ This proves the Three-Question Acceptance Test interactively in the UI.
    - **TTL (Seconds)**: `180`
 2. Click **Ingest Signal** and verify `alice@corp.example` appears with status **`FRESH`** and a live countdown.
 
+<p align="center">
+  <img src="assets/G1-Heartbeat-Demo-1-Heartbeats.png" alt="Live Fresh Human Heartbeat" width="100%" />
+</p>
+
 ### Step 3: Mint a Per-Execution, Scope-Attenuated Grant (Tab 4)
 1. Under **Mint Per-Execution, Single-Use, Scope-Attenuated Grant**, enter:
    - **Delegation ID**: `<paste del_... from Step 1>`
@@ -64,10 +72,18 @@ This proves the Three-Question Acceptance Test interactively in the UI.
    - **TTL (Seconds)**: `120` *(COMBINE default)*
 2. Click **Mint Grant**. The signed `g1hb.<claims>.<sig>` token is returned and the grant appears as **`active`** with `attenuated_scopes: ["read:tickets"]`.
 
+<p align="center">
+  <img src="assets/G1-Heartbeat-Demo-4-Grants.png" alt="Minted Per-Execution Grant" width="100%" />
+</p>
+
 ### Step 4: Stop the Heartbeat & Prove Authority Death (Tab 1 → Tab 4 → Tab 5)
 1. On **Tab 1**, emit **`session_revoked (Kill Authority)`** for `alice@corp.example` *(or wait for the TTL countdown to reach `0s`)*.
 2. On **Tab 4**, confirm every active in-flight grant for `alice@corp.example` immediately transitions to **`died_heartbeat_loss`** — and attempting to mint a new grant is refused.
 3. On **Tab 5 → Evidence Vault & Sinks**, click **`Verify Cryptographic Chain`** to confirm every mint, refusal, heartbeat loss, and authority death is intact and Ed25519-signed.
+
+<p align="center">
+  <img src="assets/G1-Heartbeat-Demo-5-Evidence.png" alt="Verified WORM Signed Evidence Chain" width="100%" />
+</p>
 
 ---
 
@@ -80,6 +96,10 @@ This proves the Three-Question Acceptance Test interactively in the UI.
    - Connectors with `agent_inventory: full` (Okta, Entra, SailPoint) or `partial` (Ping, Saviynt, IBM Verify, Idira, Delinea) start a non-blocking paged background sync automatically.
    - Use **`Sync Now`** on the configured source row to reconcile on demand.
    - If a previously synced agent disappears at the source on re-sync, it is **never silently deleted** — it is flagged **`MISSING AT SOURCE`** and its active delegations are **`SUSPENDED (SOURCE MISSING)`** with in-flight grants killed.
+
+<p align="center">
+  <img src="assets/G1-Heartbeat-Demo-3-Connectors.png" alt="10 Vendor Connectors and Live Sync State" width="100%" />
+</p>
 
 ---
 

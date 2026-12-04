@@ -24,6 +24,47 @@ G1 Heartbeat is an open-source (Apache 2.0) agent authority management module wr
 
 ---
 
+## Visual Demonstration & Console Walkthrough
+
+Full step-by-step operator and auditor runbook: **[docs/operator_workflows.md](docs/operator_workflows.md)**.
+
+### 1. Live Heartbeats & Human Standing (`Tab 1`)
+> Real-time per-human presence freshness (`FRESH` / `STALE` / `REVOKED`), live TTL countdowns, explicit `idp_presence` vs. `privileged_vault_session` signal-class isolation, and the 3-row G1 Institutional Control Plane header.
+
+<p align="center">
+  <img src="docs/assets/G1-Heartbeat-Demo-1-Heartbeats.png" alt="G1 Heartbeat - Live Heartbeats and Standing" width="100%" />
+</p>
+
+### 2. Agent Catalog, Bulk Confirm & Held-Agent Email Assignment (`Tab 2`)
+> Imported agents land staged with zero authority. Clicking **Confirm & Bind All with Email** confirms all 90 agents with valid sponsor emails while holding the 10 agents without an email (`HELD (NO EMAIL)`) with inline editable sponsor email fields.
+
+<p align="center">
+  <img src="docs/assets/G1-Heartbeat-Demo-2-Catalog-BulkBind.png" alt="G1 Heartbeat - Agent Catalog and Bulk Confirm" width="100%" />
+</p>
+
+### 3. 10-Vendor Identity & PAM Connectors (`Tab 3`)
+> Nominative vendor cards displaying honest transport modes (`ssf_caep_push`, `webhook_push`, `POLLING`), signal class, `agent_inventory` tier (`full` / `partial` / `none`), and live background sync progress (`SYNCED · 100 seen`).
+
+<p align="center">
+  <img src="docs/assets/G1-Heartbeat-Demo-3-Connectors.png" alt="G1 Heartbeat - 10 Vendor Connectors and Sync State" width="100%" />
+</p>
+
+### 4. Per-Execution, Scope-Attenuated Grant Minting (`Tab 4`)
+> Mints single-use, short-TTL (120s default) Ed25519 grants attenuated to the intersection of human entitlements, standing class scopes, and requested scopes — only while the bound human's heartbeat is fresh.
+
+<p align="center">
+  <img src="docs/assets/G1-Heartbeat-Demo-4-Grants.png" alt="G1 Heartbeat - Grant Minting and Ledger" width="100%" />
+</p>
+
+### 5. WORM Signed Evidence Vault & Chain Verification (`Tab 5`)
+> Append-only SHA-256 hash-chained and Ed25519-signed evidence log with one-click cryptographic chain verification (`CHAIN VERIFIED`), NDJSON export, and configurable SIEM destinations.
+
+<p align="center">
+  <img src="docs/assets/G1-Heartbeat-Demo-5-Evidence.png" alt="G1 Heartbeat - WORM Evidence Vault Verification" width="100%" />
+</p>
+
+---
+
 ## Architectural Fences & Spec Invariants (Non-Negotiable)
 
 - **Signal Class Isolation**: The heartbeat is the named human's identity-platform presence and standing (`idp_presence`). A privileged-access vault session (`privileged_vault_session` — Idira (formerly CyberArk), Delinea, BeyondTrust) is a different signal class and is never silently substituted for `idp_presence`.
