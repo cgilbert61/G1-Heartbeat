@@ -8,8 +8,7 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/go-1.24%2B%20static%20binary-informational.svg)](go.mod)
 [![Sidecars](https://img.shields.io/badge/sidecars-0%20(single%20binary)-success.svg)](Dockerfile)
-[![Signals](https://img.shields.io/badge/OpenID-SSF%20%2F%20CAEP%20%2F%20RISC-blue.svg)](docs/connectors.md)
-[![UI Standard](https://img.shields.io/badge/UI-G1%20Institutional%20House-slate.svg)](docs/g1_ui_design_standard.md)
+[![Signals](https://img.shields.io/badge/OpenID-SSF%20%2F%20CAEP%20%2F%20RISC-blue.svg)](docs/oncall_roster_events.md)
 [![Community Profile](https://img.shields.io/badge/community%20standards-100%25%20green-success.svg)](CONTRIBUTING.md)
 
 **A sponsor is a birth certificate. Heartbeat is a pulse (`v1.0.0`) — G1163RT Security Labs.**
@@ -20,7 +19,7 @@ G1 Heartbeat is an open-source (Apache 2.0) agent authority management module wr
 2. **Heartbeat Engine (`internal/heartbeat/` + `internal/ssf/` + `internal/connectors/`)** — Ingests OpenID SSF/CAEP push streams first, vendor webhooks second, and labelled polling/syslog as fallback across all 10 identity & PAM platforms (Phases 0–3). Enforces strict isolation between `idp_presence` and `privileged_vault_session`.
 3. **Grant Service (`internal/grants/`)** — Mints short-lived, single-use, scope-attenuated Ed25519 grants only while the bound human's heartbeat is fresh, with event-based death layered on top of clock expiry.
 4. **Fail-Closed Verifier (`pkg/verifier/`)** — Small zero-dependency Go library an agent runtime or gateway calls at the moment of the act: no fresh heartbeat, no valid grant, no act.
-5. **WORM Signed Evidence Log & Embedded G1 UI (`internal/evidence/` + `internal/ui/`)** — Append-only pure-Go WORM NDJSON ledger (SHA-256 hash-chained + Ed25519-signed, zero external dependencies) plus an embedded G1 Institutional Console (`//go:embed`) matching [docs/g1_ui_design_standard.md](docs/g1_ui_design_standard.md).
+5. **WORM Signed Evidence Log & Embedded G1 UI (`internal/evidence/` + `internal/ui/`)** — Append-only pure-Go WORM NDJSON ledger (SHA-256 hash-chained + Ed25519-signed, zero external dependencies) plus an embedded G1 Institutional Console (`//go:embed`).
 
 ---
 
@@ -105,7 +104,7 @@ Full step-by-step operator and auditor runbook: **[docs/operator_workflows.md](d
 - `schemas/` — Draft 2020-12 JSON Schemas (`grant.schema.json`, `evidence_record.schema.json`) and `CHANGELOG.md`
 - `tests/` & `benchmarks/` — Three-Question Acceptance Test, 10-vendor contract tests, RBAC/WORM security tests, and Go benchmarks
 - `deploy/helm/g1-heartbeat/` & `k8s/` & `Dockerfile` — Single-binary container, Kubernetes, and Helm manifests
-- `docs/` — [Operator & Auditor Workflows](docs/operator_workflows.md), [G1 Institutional UI Design Standard](docs/g1_ui_design_standard.md), [10-Vendor Connector & Legal-Gate Matrix](docs/connectors.md), and [Federal DevSecOps Compliance Report](docs/federal_devsecops_compliance_report.md)
+- `docs/` — [Operator & Auditor Workflows](docs/operator_workflows.md), [Interactive Demo Walkthrough: Entra ID + ServiceNow On-Call](docs/demo_walkthrough_entra_servicenow.md), [On-Call Roster Duty Events](docs/oncall_roster_events.md), and [Federal DevSecOps Compliance Report](docs/federal_devsecops_compliance_report.md)
 
 ---
 
@@ -163,7 +162,5 @@ Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE).
 - **[Contributing Guidelines](CONTRIBUTING.md)**
 - **[Code of Conduct](CODE_OF_CONDUCT.md)**
 - **[Security Policy](SECURITY.md)**
-- **[G1 Institutional UI Design Standard](docs/g1_ui_design_standard.md)**
 - **[Interactive Demo Walkthrough: Entra ID + ServiceNow On-Call](docs/demo_walkthrough_entra_servicenow.md)**
 - **[On-Call Roster Duty Events (RFC 8417 SET Profile)](docs/oncall_roster_events.md)**
-- **[Supported Vendors & Legal Gates](docs/connectors.md)**
