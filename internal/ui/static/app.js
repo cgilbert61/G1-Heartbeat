@@ -131,7 +131,11 @@
     $('tbl-agents').innerHTML = agents.length
       ? agents.map((a) => {
           let stBadge = '<span class="badge badge-ok">ACTIVE</span>';
-          if (a.status === 'staged') stBadge = '<span class="badge badge-warn">STAGED (ZERO AUTHORITY)</span>';
+          if (a.status === 'staged') {
+            stBadge = a.sponsor_hint && a.sponsor_hint.includes('@')
+              ? '<span class="badge badge-warn">STAGED (ZERO AUTHORITY)</span>'
+              : '<span class="badge badge-err">HELD (NO EMAIL)</span>';
+          }
           else if (a.status === 'missing_at_source') stBadge = '<span class="badge badge-err">MISSING AT SOURCE</span>';
           else if (a.status === 'revoked') stBadge = '<span class="badge badge-err">REVOKED</span>';
 
@@ -309,6 +313,20 @@
     try {
       await api('/v1/demo/reset', { method: 'POST' });
       toast('Demo reset complete: all stores, evidence log, and counters cleared');
+      loadAll();
+    } catch (err) { toast(err.message); }
+  });
+
+  $('btn-bind-all-email').addEventListener('click', async () => {
+    try {
+      const res = await api('/v1/delegations/bind-staged', {
+        method: 'POST',
+        body: JSON.stringify({
+          standing_class_id: $('del-class').value || 'standard-idp',
+          entitlements: ($('del-ent').value || 'read:tickets').split(',').map((s) => s.trim()).filter(Boolean),
+        }),
+      });
+      toast(`Bulk bind complete: ${res.bound} bound, ${res.held_no_email} held (no sponsor email)`);
       loadAll();
     } catch (err) { toast(err.message); }
   });

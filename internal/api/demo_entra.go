@@ -60,6 +60,10 @@ func (s *Server) handleMockEntraAgents(w http.ResponseWriter, r *http.Request) {
 		num := i + 1
 		role := demoRoles[i%len(demoRoles)]
 		sponsor := demoSponsors[i%len(demoSponsors)]
+		// Leave 10 of the 100 agents without a sponsor email to demonstrate hold-for-review
+		if num%10 == 0 {
+			sponsor = ""
+		}
 		items = append(items, map[string]any{
 			"id":          fmt.Sprintf("entra-agent-%03d", num),
 			"displayName": fmt.Sprintf("%s #%03d", role, num),

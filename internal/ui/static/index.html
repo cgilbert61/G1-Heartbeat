@@ -158,8 +158,11 @@
 
       <div class="card">
         <div class="card-header">
-          <div class="card-title">Agent Catalog (Staged, Confirmed &amp; Missing-at-Source)</div>
-          <div class="muted">Synced agents land staged with zero authority. Recording a delegation confirms the agent; sponsor hints pre-fill the form and never bind automatically.</div>
+          <div>
+            <div class="card-title">Agent Catalog (Staged, Confirmed &amp; Missing-at-Source)</div>
+            <div class="muted">Synced agents land staged with zero authority. Bulk bind confirms only agents with a valid sponsor email; agents without an email are held for manual assignment.</div>
+          </div>
+          <button class="btn btn-primary" id="btn-bind-all-email" type="button">Confirm &amp; Bind All with Email</button>
         </div>
         <table>
           <thead>

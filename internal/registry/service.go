@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/mail"
 	"sort"
 	"strings"
 	"time"
@@ -521,6 +522,71 @@ func (s *Service) RevokeDelegation(ctx context.Context, actor, delegationID, rea
 		Payload:   map[string]any{"delegation_id": delegationID, "reason": reason},
 	})
 	return nil
+}
+
+// BulkBindResult summarizes an explicit operator bulk-confirmation of staged agents.
+type BulkBindResult struct {
+	Bound       int      `json:"bound"`
+	HeldNoEmail int      `json:"held_no_email"`
+	HeldAgents  []string `json:"held_agents"`
+	Refused     int      `json:"refused"`
+}
+
+// BulkBindStagedWithEmail is an explicit operator action that confirms and binds all
+// staged agents that have a valid email address in SponsorHint under standingClassID
+// and entitlements. Any staged agent without a valid email is HELD in "staged" status
+// (zero authority) for manual named-human assignment.
+func (s *Service) BulkBindStagedWithEmail(ctx context.Context, actor, standingClassID string, entitlements []string) (*BulkBindResult, error) {
+	if standingClassID == "" {
+		standingClassID = "standard-idp"
+	}
+	if len(entitlements) == 0 {
+		entitlements = []string{"read:tickets"}
+	}
+	agents, err := s.ListAgents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	res := &BulkBindResult{HeldAgents: []string{}}
+	for _, a := range agents {
+		if a.Status != "staged" {
+			continue
+		}
+		email := validSponsorEmail(a.SponsorHint)
+		if email == "" {
+			res.HeldNoEmail++
+			res.HeldAgents = append(res.HeldAgents, a.AgentID)
+			continue
+		}
+		_, err := s.RegisterDelegation(ctx, actor, Delegation{
+			AgentID:         a.AgentID,
+			HumanID:         email,
+			StandingClassID: standingClassID,
+			Entitlements:    entitlements,
+		})
+		if err != nil {
+			res.Refused++
+			continue
+		}
+		res.Bound++
+	}
+	return res, nil
+}
+
+func validSponsorEmail(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	addr, err := mail.ParseAddress(raw)
+	if err != nil {
+		return ""
+	}
+	parts := strings.Split(addr.Address, "@")
+	if len(parts) != 2 || parts[0] == "" || !strings.Contains(parts[1], ".") {
+		return ""
+	}
+	return strings.ToLower(addr.Address)
 }
 
 func randomHex(n int) string {

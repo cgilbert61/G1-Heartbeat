@@ -108,6 +108,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/standing-classes", s.auth.RequireRoles(adminOnly, s.handleCreateStandingClass))
 	s.mux.HandleFunc("GET /v1/delegations", s.auth.RequireRoles(allRoles, s.handleListDelegations))
 	s.mux.HandleFunc("POST /v1/delegations", s.auth.RequireRoles(mutRoles, s.handleRegisterDelegation))
+	s.mux.HandleFunc("POST /v1/delegations/bind-staged", s.auth.RequireRoles(mutRoles, s.handleBulkBindStaged))
 	s.mux.HandleFunc("POST /v1/delegations/{id}/revoke", s.auth.RequireRoles(mutRoles, s.handleRevokeDelegation))
 
 	// Heartbeat Engine & Inbound Signals
@@ -383,6 +384,21 @@ func (s *Server) handleRegisterDelegation(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusCreated, out)
+}
+
+func (s *Server) handleBulkBindStaged(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		StandingClassID string   `json:"standing_class_id"`
+		Entitlements    []string `json:"entitlements"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	p := auth.FromContext(r.Context())
+	res, err := s.reg.BulkBindStagedWithEmail(r.Context(), p.OperatorID, body.StandingClassID, body.Entitlements)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleRevokeDelegation(w http.ResponseWriter, r *http.Request) {

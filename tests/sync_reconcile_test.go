@@ -200,6 +200,24 @@ func TestAgentInventorySyncReconcileAndDemo(t *testing.T) {
 		t.Fatalf("expected 100 staged Entra demo agents, got %d", imported)
 	}
 
+	// Bulk Confirm & Bind All with Email: 90 with valid email bind, 10 without email are HELD in staged
+	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/v1/delegations/bind-staged", strings.NewReader(`{"standing_class_id":"standard-idp","entitlements":["read:tickets"]}`))
+	req.Header.Set("Authorization", "Bearer admin-key")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("bulk bind staged failed: %v %v", resp, err)
+	}
+	var bindRes struct {
+		Bound       int `json:"bound"`
+		HeldNoEmail int `json:"held_no_email"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&bindRes)
+	resp.Body.Close()
+	// 90 demo agents with email + ag-entra-1 (still staged from earlier in test) = 91 bound; 10 demo agents without email held
+	if bindRes.Bound != 91 || bindRes.HeldNoEmail != 10 {
+		t.Fatalf("expected 91 bound and 10 held (no email), got %+v", bindRes)
+	}
+
 	// Reset Demo must clear all stores, connectors, heartbeats, grants, and counters cleanly
 	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/v1/demo/reset", nil)
 	req.Header.Set("Authorization", "Bearer admin-key")
