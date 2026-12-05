@@ -205,21 +205,31 @@ func (s *Service) ListSchedules(_ context.Context) ([]ScheduleSummary, error) {
 }
 
 // ListRosterStates returns all current persisted RosterRecords with live IdP re-resolution.
+// IMPORTANT: Never call ResolveRecord inside s.store.Read — ResolveRecord calls
+// s.hb.GetIdPStanding -> s.store.Read, and recursive sync.RWMutex.RLock deadlocks
+// the moment any concurrent goroutine calls s.store.Write!
 func (s *Service) ListRosterStates(ctx context.Context) ([]RosterRecord, error) {
-	var out []RosterRecord
+	var rawRecords []RosterRecord
 	err := s.store.Read(func(st *storage.StateSnapshot) error {
 		for _, raw := range st.RosterStates {
 			var rr RosterRecord
 			if json.Unmarshal(raw, &rr) == nil {
-				out = append(out, *s.ResolveRecord(ctx, &rr))
+				rawRecords = append(rawRecords, rr)
 			}
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RosterRecord, 0, len(rawRecords))
+	for i := range rawRecords {
+		out = append(out, *s.ResolveRecord(ctx, &rawRecords[i]))
+	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].ScheduleID < out[j].ScheduleID
 	})
-	return out, err
+	return out, nil
 }
 
 // ApplyRosterRecord reconciles an updated RosterRecord, emitting RFC 8417 SSF/CAEP-shaped

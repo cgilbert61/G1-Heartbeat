@@ -166,6 +166,13 @@ func (l *Logger) List(_ context.Context, f QueryFilter) ([]Record, error) {
 	return out, nil
 }
 
+// Count returns the total number of records in the WORM evidence log without
+// re-verifying every Ed25519 signature (used for fast dashboard overview polling;
+// full cryptographic verification runs via VerifyChain / GET /v1/evidence/verify).
+func (l *Logger) Count() int64 {
+	return int64(len(l.store.ReadEvidence()))
+}
+
 // VerifyChain walks the entire WORM evidence log in ascending seq order and verifies
 // SHA-256 hash linkage and Ed25519 signatures across active and retired-overlapping keys.
 func (l *Logger) VerifyChain(ctx context.Context) (*VerificationReport, error) {
