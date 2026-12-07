@@ -21,23 +21,26 @@ import (
 
 const GenesisHash = "0000000000000000000000000000000000000000000000000000000000000000"
 
-// Record is a single immutable, hash-chained, Ed25519-signed entry in the Evidence Log.
+// Record is a single immutable, hash-chained, dual-signed (Ed25519 + ML-DSA-65) or legacy Ed25519 entry in the Evidence Log.
 type Record struct {
-	Seq         int64          `json:"seq"`
-	EventID     string         `json:"event_id"`
-	Timestamp   string         `json:"timestamp"`
-	EventType   string         `json:"event_type"`
-	Actor       string         `json:"actor,omitempty"`
-	HumanID     string         `json:"human_id,omitempty"`
-	AgentID     string         `json:"agent_id,omitempty"`
-	GrantID     string         `json:"grant_id,omitempty"`
-	ConnectorID string         `json:"connector_id,omitempty"`
-	SignalClass string         `json:"signal_class,omitempty"`
-	Payload     map[string]any `json:"payload"`
-	PrevHash    string         `json:"prev_hash"`
-	EntryHash   string         `json:"entry_hash"`
-	Signature   string         `json:"signature"`
-	KeyID       string         `json:"key_id"`
+	Seq            int64          `json:"seq"`
+	EventID        string         `json:"event_id"`
+	Timestamp      string         `json:"timestamp"`
+	EventType      string         `json:"event_type"`
+	Actor          string         `json:"actor,omitempty"`
+	HumanID        string         `json:"human_id,omitempty"`
+	AgentID        string         `json:"agent_id,omitempty"`
+	GrantID        string         `json:"grant_id,omitempty"`
+	ConnectorID    string         `json:"connector_id,omitempty"`
+	SignalClass    string         `json:"signal_class,omitempty"`
+	Payload        map[string]any `json:"payload"`
+	PrevHash       string         `json:"prev_hash"`
+	EntryHash      string         `json:"entry_hash"`
+	SigningProfile string         `json:"signing_profile,omitempty"`
+	Signature      string         `json:"signature"`
+	KeyID          string         `json:"key_id"`
+	MLDSAKeyID     string         `json:"mldsa_key_id,omitempty"`
+	MLDSASignature string         `json:"mldsa_signature,omitempty"`
 }
 
 // Destination represents a configurable external evidence sink (NDJSON file or SIEM webhook).
@@ -57,14 +60,15 @@ type Destination struct {
 
 // VerificationReport summarizes cryptographic verification of the entire WORM log.
 type VerificationReport struct {
-	Valid         bool   `json:"valid"`
-	TotalRecords  int64  `json:"total_records"`
-	LastSeq       int64  `json:"last_seq"`
-	LastEntryHash string `json:"last_entry_hash"`
-	KeyID         string `json:"key_id"`
-	FailureReason string `json:"failure_reason,omitempty"`
-	FailedSeq     int64  `json:"failed_seq,omitempty"`
-	VerifiedAt    string `json:"verified_at"`
+	Valid          bool   `json:"valid"`
+	SignatureBasis string `json:"signature_basis,omitempty"` // dual-verified, single-verified, or failure code
+	TotalRecords   int64  `json:"total_records"`
+	LastSeq        int64  `json:"last_seq"`
+	LastEntryHash  string `json:"last_entry_hash"`
+	KeyID          string `json:"key_id"`
+	FailureReason  string `json:"failure_reason,omitempty"`
+	FailedSeq      int64  `json:"failed_seq,omitempty"`
+	VerifiedAt     string `json:"verified_at"`
 }
 
 // QueryFilter filters evidence log queries.
@@ -94,7 +98,15 @@ func NewLogger(store storage.Backend, keys *crypto.KeyRing) *Logger {
 	}
 }
 
-// Append atomically chains, signs, and persists a new evidence record.
+// KeyRing returns the underlying dual-capable signing KeyRing.
+func (l *Logger) KeyRing() *crypto.KeyRing {
+	if l == nil {
+		return nil
+	}
+	return l.keys
+}
+
+// Append atomically chains, dual-signs (Ed25519 + ML-DSA-65), and persists a new evidence record.
 func (l *Logger) Append(ctx context.Context, rec Record) (*Record, error) {
 	if rec.EventID == "" {
 		rec.EventID = newEventID()
@@ -102,9 +114,13 @@ func (l *Logger) Append(ctx context.Context, rec Record) (*Record, error) {
 	if rec.Timestamp == "" {
 		rec.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
 	}
-	if rec.Payload == nil {
-		rec.Payload = map[string]any{}
+	copiedPayload := make(map[string]any, len(rec.Payload)+1)
+	for k, v := range rec.Payload {
+		copiedPayload[k] = v
 	}
+	copiedPayload["signing_profile"] = crypto.SigningProfileDual
+	rec.Payload = copiedPayload
+	rec.SigningProfile = crypto.SigningProfileDual
 
 	payloadBytes, err := json.Marshal(rec.Payload)
 	if err != nil {
@@ -121,11 +137,20 @@ func (l *Logger) Append(ctx context.Context, rec Record) (*Record, error) {
 			prevHash = prev.EntryHash
 		}
 		active := l.keys.Active()
+		activePQ := l.keys.ActiveMLDSA()
 		rec.Seq = seq
 		rec.PrevHash = prevHash
 		rec.KeyID = active.KeyID
 		rec.EntryHash = computeEntryHash(rec, string(payloadBytes))
 		rec.Signature = active.SignBytes([]byte(rec.EntryHash))
+		if activePQ != nil {
+			pqSig, sErr := activePQ.SignBytes([]byte(rec.EntryHash))
+			if sErr != nil {
+				return nil, fmt.Errorf("ml-dsa-65 sign evidence: %w", sErr)
+			}
+			rec.MLDSAKeyID = activePQ.KeyID
+			rec.MLDSASignature = pqSig
+		}
 		raw, mErr := json.Marshal(rec)
 		return json.RawMessage(raw), mErr
 	})
@@ -180,8 +205,13 @@ func (l *Logger) VerifyChain(ctx context.Context) (*VerificationReport, error) {
 }
 
 // VerifyChainWithKeyRing verifies the WORM evidence chain using all active and overlapping
-// retired public keys in the KeyRing so historical segments remain verifiable after rotation.
-func VerifyChainWithKeyRing(_ context.Context, store storage.Backend, ring *crypto.KeyRing) (*VerificationReport, error) {
+// retired public keys in the KeyRing across mixed legacy + dual-signed entries.
+func VerifyChainWithKeyRing(ctx context.Context, store storage.Backend, ring *crypto.KeyRing) (*VerificationReport, error) {
+	return VerifyChainWithPolicy(ctx, store, ring, false)
+}
+
+// VerifyChainWithPolicy verifies the WORM evidence chain with optional requireDual enforcement.
+func VerifyChainWithPolicy(_ context.Context, store storage.Backend, ring *crypto.KeyRing, requireDual bool) (*VerificationReport, error) {
 	activeID := ""
 	if ring != nil {
 		activeID = ring.Active().KeyID
@@ -193,10 +223,12 @@ func VerifyChainWithKeyRing(_ context.Context, store storage.Backend, ring *cryp
 	}
 	all := store.ReadEvidence()
 	expectedPrev := GenesisHash
+	chainBasis := ""
 	for _, raw := range all {
 		var r Record
 		if err := json.Unmarshal(raw, &r); err != nil {
 			report.Valid = false
+			report.SignatureBasis = crypto.SignatureBasisSingleInvalid
 			report.FailureReason = "corrupt evidence json: " + err.Error()
 			return report, nil
 		}
@@ -215,18 +247,75 @@ func VerifyChainWithKeyRing(_ context.Context, store storage.Backend, ring *cryp
 			report.FailureReason = fmt.Sprintf("entry_hash tamper detected at seq %d", r.Seq)
 			return report, nil
 		}
-		if ring != nil {
-			pub, ok := ring.PublicKeyByID(r.KeyID)
-			if !ok {
-				report.Valid = false
-				report.FailedSeq = r.Seq
-				report.FailureReason = fmt.Sprintf("unknown signing key_id %q at seq %d", r.KeyID, r.Seq)
-				return report, nil
+		profile := ""
+		if r.Payload != nil {
+			if p, ok := r.Payload["signing_profile"].(string); ok {
+				profile = p
 			}
-			if !crypto.VerifyBytes(pub, []byte(r.EntryHash), r.Signature) {
+		}
+		if profile == "" && r.SigningProfile != "" {
+			profile = r.SigningProfile
+		}
+		if ring != nil {
+			switch profile {
+			case "":
+				pub, ok := ring.PublicKeyByID(r.KeyID)
+				if !ok || !crypto.VerifyBytes(pub, []byte(r.EntryHash), r.Signature) {
+					report.Valid = false
+					report.FailedSeq = r.Seq
+					report.SignatureBasis = crypto.SignatureBasisSingleInvalid
+					report.FailureReason = fmt.Sprintf("ed25519 signature invalid at seq %d", r.Seq)
+					return report, nil
+				}
+				if requireDual {
+					report.Valid = false
+					report.FailedSeq = r.Seq
+					report.SignatureBasis = crypto.SignatureBasisDualRequired
+					report.FailureReason = fmt.Sprintf("require_dual policy enabled: legacy single-signed evidence at seq %d rejected", r.Seq)
+					return report, nil
+				}
+				chainBasis = crypto.SignatureBasisSingleVerified
+
+			case crypto.SigningProfileDual:
+				if r.KeyID == "" || r.Signature == "" {
+					report.Valid = false
+					report.FailedSeq = r.Seq
+					report.SignatureBasis = crypto.SignatureBasisDualMissingEd25519
+					report.FailureReason = fmt.Sprintf("missing Ed25519 signature at seq %d", r.Seq)
+					return report, nil
+				}
+				if r.MLDSAKeyID == "" || r.MLDSASignature == "" {
+					report.Valid = false
+					report.FailedSeq = r.Seq
+					report.SignatureBasis = crypto.SignatureBasisDualMissingMLDSA
+					report.FailureReason = fmt.Sprintf("missing ML-DSA-65 signature at seq %d", r.Seq)
+					return report, nil
+				}
+				pub, ok := ring.PublicKeyByID(r.KeyID)
+				if !ok || !crypto.VerifyBytes(pub, []byte(r.EntryHash), r.Signature) {
+					report.Valid = false
+					report.FailedSeq = r.Seq
+					report.SignatureBasis = crypto.SignatureBasisDualInvalidEd25519
+					report.FailureReason = fmt.Sprintf("ed25519 signature invalid at seq %d", r.Seq)
+					return report, nil
+				}
+				pqPub, ok := ring.MLDSAPublicKeyByID(r.MLDSAKeyID)
+				if !ok || !crypto.VerifyBytesMLDSA(pqPub, []byte(r.EntryHash), r.MLDSASignature) {
+					report.Valid = false
+					report.FailedSeq = r.Seq
+					report.SignatureBasis = crypto.SignatureBasisDualInvalidMLDSA
+					report.FailureReason = fmt.Sprintf("ml-dsa-65 signature invalid at seq %d", r.Seq)
+					return report, nil
+				}
+				if chainBasis == "" {
+					chainBasis = crypto.SignatureBasisDualVerified
+				}
+
+			default:
 				report.Valid = false
 				report.FailedSeq = r.Seq
-				report.FailureReason = fmt.Sprintf("ed25519 signature invalid at seq %d", r.Seq)
+				report.SignatureBasis = crypto.SignatureBasisUnsupportedProfile
+				report.FailureReason = fmt.Sprintf("unsupported signing_profile %q at seq %d", profile, r.Seq)
 				return report, nil
 			}
 		}
@@ -234,6 +323,10 @@ func VerifyChainWithKeyRing(_ context.Context, store storage.Backend, ring *cryp
 		report.LastSeq = r.Seq
 		report.LastEntryHash = r.EntryHash
 	}
+	if chainBasis == "" && report.TotalRecords > 0 {
+		chainBasis = crypto.SignatureBasisDualVerified
+	}
+	report.SignatureBasis = chainBasis
 	return report, nil
 }
 

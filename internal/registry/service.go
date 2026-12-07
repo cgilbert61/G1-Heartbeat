@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cgilbert61/G1-Heartbeat/internal/crypto"
 	"github.com/cgilbert61/G1-Heartbeat/internal/evidence"
 	"github.com/cgilbert61/G1-Heartbeat/internal/storage"
 )
@@ -31,46 +32,52 @@ const (
 // Agents synced from vendor connectors land in "staged" status with zero authority
 // until an operator confirms them by recording a delegation.
 type Agent struct {
-	AgentID        string `json:"agent_id"`
-	DisplayName    string `json:"display_name"`
-	PublicKeyPEM   string `json:"public_key_pem,omitempty"`
-	Status         string `json:"status"` // "staged" | "active" | "missing_at_source" | "revoked"
-	SourceID       string `json:"source_id,omitempty"`
-	VendorID       string `json:"vendor_id,omitempty"`
-	InventoryClass string `json:"inventory_class,omitempty"` // "agent" | "account_or_workload" | "manual"
-	SponsorHint    string `json:"sponsor_hint,omitempty"`    // Pre-fills delegation form as a hint; never binds automatically
-	LastSyncedAt   string `json:"last_synced_at,omitempty"`
-	CreatedAt      string `json:"created_at"`
+	AgentID        string               `json:"agent_id"`
+	SigningProfile string               `json:"signing_profile,omitempty"`
+	DisplayName    string               `json:"display_name"`
+	PublicKeyPEM   string               `json:"public_key_pem,omitempty"`
+	Status         string               `json:"status"` // "staged" | "active" | "missing_at_source" | "revoked"
+	SourceID       string               `json:"source_id,omitempty"`
+	VendorID       string               `json:"vendor_id,omitempty"`
+	InventoryClass string               `json:"inventory_class,omitempty"` // "agent" | "account_or_workload" | "manual"
+	SponsorHint    string               `json:"sponsor_hint,omitempty"`    // Pre-fills delegation form as a hint; never binds automatically
+	LastSyncedAt   string               `json:"last_synced_at,omitempty"`
+	CreatedAt      string               `json:"created_at"`
+	SignedEnvelope *crypto.DSSEEnvelope `json:"signed_envelope,omitempty"`
 }
 
 // StandingClass defines TTLs, required signal classes, conjunction mode, and allowed scopes.
 type StandingClass struct {
-	ClassID                 string   `json:"class_id"`
-	Name                    string   `json:"name"`
-	Description             string   `json:"description,omitempty"`
-	HeartbeatTTLSeconds     int      `json:"heartbeat_ttl_seconds"`
-	MaxGrantTTLSeconds      int      `json:"max_grant_ttl_seconds"`
-	RequiredSignalClasses   []string `json:"required_signal_classes"`
-	RequireAllSignalClasses bool     `json:"require_all_signal_classes"` // true = AND conjunction across all RequiredSignalClasses
-	AllowedScopes           []string `json:"allowed_scopes"`
-	CreatedAt               string   `json:"created_at"`
+	ClassID                 string               `json:"class_id"`
+	SigningProfile          string               `json:"signing_profile,omitempty"`
+	Name                    string               `json:"name"`
+	Description             string               `json:"description,omitempty"`
+	HeartbeatTTLSeconds     int                  `json:"heartbeat_ttl_seconds"`
+	MaxGrantTTLSeconds      int                  `json:"max_grant_ttl_seconds"`
+	RequiredSignalClasses   []string             `json:"required_signal_classes"`
+	RequireAllSignalClasses bool                 `json:"require_all_signal_classes"` // true = AND conjunction across all RequiredSignalClasses
+	AllowedScopes           []string             `json:"allowed_scopes"`
+	CreatedAt               string               `json:"created_at"`
+	SignedEnvelope          *crypto.DSSEEnvelope `json:"signed_envelope,omitempty"`
 }
 
 // Delegation binds a registered AI agent to either a distinct named human OR an on-call
 // roster schedule (mutually exclusive) under a standing class.
 type Delegation struct {
-	DelegationID     string   `json:"delegation_id"`
-	AgentID          string   `json:"agent_id"`
-	HumanID          string   `json:"human_id,omitempty"`
-	HumanDisplayName string   `json:"human_display_name,omitempty"`
-	RosterSourceID   string   `json:"roster_source_id,omitempty"`
-	RosterScheduleID string   `json:"roster_schedule_id,omitempty"`
-	RosterPosition   string   `json:"roster_position,omitempty"` // defaults to "primary" when roster-backed
-	StandingClassID  string   `json:"standing_class_id"`
-	Entitlements     []string `json:"entitlements"`
-	Status           string   `json:"status"` // "active" | "revoked" | "suspended_source_missing"
-	CreatedAt        string   `json:"created_at"`
-	RevokedAt        string   `json:"revoked_at,omitempty"`
+	DelegationID     string               `json:"delegation_id"`
+	SigningProfile   string               `json:"signing_profile,omitempty"`
+	AgentID          string               `json:"agent_id"`
+	HumanID          string               `json:"human_id,omitempty"`
+	HumanDisplayName string               `json:"human_display_name,omitempty"`
+	RosterSourceID   string               `json:"roster_source_id,omitempty"`
+	RosterScheduleID string               `json:"roster_schedule_id,omitempty"`
+	RosterPosition   string               `json:"roster_position,omitempty"` // defaults to "primary" when roster-backed
+	StandingClassID  string               `json:"standing_class_id"`
+	Entitlements     []string             `json:"entitlements"`
+	Status           string               `json:"status"` // "active" | "revoked" | "suspended_source_missing"
+	CreatedAt        string               `json:"created_at"`
+	RevokedAt        string               `json:"revoked_at,omitempty"`
+	SignedEnvelope   *crypto.DSSEEnvelope `json:"signed_envelope,omitempty"`
 }
 
 // IsRosterBacked returns true when this delegation resolves its human dynamically from an on-call schedule.
@@ -87,6 +94,29 @@ type Service struct {
 // NewService creates a new Delegation Registry service.
 func NewService(store storage.Backend, log *evidence.Logger) *Service {
 	return &Service{store: store, log: log}
+}
+
+func (s *Service) signDurableRecord(payloadType string, payloadObj any) (*crypto.DSSEEnvelope, error) {
+	if s.log == nil || s.log.KeyRing() == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(payloadObj)
+	if err != nil {
+		return nil, err
+	}
+	env, err := s.log.KeyRing().SignDSSEDual(payloadType, raw)
+	if err != nil {
+		return nil, err
+	}
+	return &env, nil
+}
+
+// VerifyDurableRecord verifies a signed durable delegation or registry/catalog envelope.
+func (s *Service) VerifyDurableRecord(env crypto.DSSEEnvelope, requireDual bool) (crypto.VerifyResult, error) {
+	if s.log == nil || s.log.KeyRing() == nil {
+		return crypto.VerifyResult{SignatureBasis: crypto.SignatureBasisSingleInvalid}, errors.New("keyring unavailable")
+	}
+	return s.log.KeyRing().VerifyDSSEWithPolicy(env, requireDual)
 }
 
 // EnsureDefaultStandingClass seeds the default standing classes if none exist.
@@ -158,6 +188,11 @@ func (s *Service) RegisterAgent(ctx context.Context, actor string, a Agent) (*Ag
 		a.InventoryClass = "manual"
 	}
 	a.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	a.SigningProfile = crypto.SigningProfileDual
+	a.SignedEnvelope = nil
+	if env, err := s.signDurableRecord(crypto.PayloadTypeRegistryEntryV1, a); err == nil && env != nil {
+		a.SignedEnvelope = env
+	}
 
 	err := s.store.Write(func(st *storage.StateSnapshot) error {
 		if _, exists := st.Agents[a.AgentID]; exists {
@@ -393,6 +428,11 @@ func (s *Service) CreateStandingClass(ctx context.Context, actor string, sc Stan
 		sc.AllowedScopes = []string{}
 	}
 	sc.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	sc.SigningProfile = crypto.SigningProfileDual
+	sc.SignedEnvelope = nil
+	if env, err := s.signDurableRecord(crypto.PayloadTypeStandingClassV1, sc); err == nil && env != nil {
+		sc.SignedEnvelope = env
+	}
 
 	err := s.store.Write(func(st *storage.StateSnapshot) error {
 		return storage.PutJSON(st.StandingClasses, sc.ClassID, sc)
@@ -526,6 +566,11 @@ func (s *Service) RegisterDelegation(ctx context.Context, actor string, d Delega
 	}
 	d.Status = "active"
 	d.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	d.SigningProfile = crypto.SigningProfileDual
+	d.SignedEnvelope = nil
+	if env, err := s.signDurableRecord(crypto.PayloadTypeDelegationV1, d); err == nil && env != nil {
+		d.SignedEnvelope = env
+	}
 
 	err = s.store.Write(func(st *storage.StateSnapshot) error {
 		if wasStaged {

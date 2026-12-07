@@ -18,8 +18,8 @@ G1 Heartbeat is an open-source (Apache 2.0) agent authority management module wr
 1. **Delegation Registry (`internal/registry/`)** — Binds registered AI agents to distinct named humans under configurable standing classes; refuses self-delegation and standing agent authority.
 2. **Heartbeat Engine (`internal/heartbeat/` + `internal/ssf/` + `internal/connectors/`)** — Ingests OpenID SSF/CAEP push streams first, vendor webhooks second, and labelled polling/syslog as fallback across all 10 identity & PAM platforms (Phases 0–3). Enforces strict isolation between `idp_presence` and `privileged_vault_session`.
 3. **Grant Service (`internal/grants/`)** — Mints short-lived, single-use, scope-attenuated Ed25519 grants only while the bound human's heartbeat is fresh, with event-based death layered on top of clock expiry.
-4. **Fail-Closed Verifier (`pkg/verifier/`)** — Small zero-dependency Go library an agent runtime or gateway calls at the moment of the act: no fresh heartbeat, no valid grant, no act.
-5. **WORM Signed Evidence Log & Embedded G1 UI (`internal/evidence/` + `internal/ui/`)** — Append-only pure-Go WORM NDJSON ledger (SHA-256 hash-chained + Ed25519-signed, zero external dependencies) plus an embedded G1 Institutional Console (`//go:embed`).
+4. **Fail-Closed Verifier (`pkg/verifier/`)** — Small Go library an agent runtime or gateway calls at the moment of the act: no fresh heartbeat, no valid grant, no act.
+5. **WORM Signed Evidence Log & Embedded G1 UI (`internal/evidence/` + `internal/ui/`)** — Append-only pure-Go WORM NDJSON ledger (SHA-256 hash-chained + dual-signed: Ed25519 + ML-DSA-65 FIPS 204 via one vetted pure-Go dependency `github.com/cloudflare/circl`, tracked in the Syft SBOM; `CGO_ENABLED=0`, `FROM scratch` preserved) plus an embedded G1 Institutional Console (`//go:embed`). Per-execution 15-minute grant tokens remain Ed25519-only to preserve compact `Authorization: Bearer` header budgets. See [docs/dual_signing_contract.md](docs/dual_signing_contract.md).
 
 ---
 

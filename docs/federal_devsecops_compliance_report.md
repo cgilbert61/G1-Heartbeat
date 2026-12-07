@@ -2,7 +2,7 @@
 
 **Project**: G1 Heartbeat (`v1.0.0`, Apache-2.0) — G1163RT Security Labs  
 **Assessment Date**: 2026-12-03  
-**Target Artifact**: `g1-heartbeat-g1-heartbeat:latest` (`FROM scratch`, `CGO_ENABLED=0`, `USER 65532:65532`, zero third-party Go dependencies)  
+**Target Artifact**: `g1-heartbeat-g1-heartbeat:latest` (`FROM scratch`, `CGO_ENABLED=0`, `USER 65532:65532`, one vetted pure-Go dependency: `github.com/cloudflare/circl` for FIPS 204 ML-DSA-65, tracked in the Syft SBOM)  
 **Reporting Policy**: **Empirical-Only** — every status below reflects a command actually executed against the repository or running container.
 
 ---

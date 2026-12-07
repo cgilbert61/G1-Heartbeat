@@ -1,6 +1,7 @@
-FROM golang:1.26.11-bookworm AS builder
+FROM golang:1.25-bookworm AS builder
 WORKDIR /src
-COPY go.mod ./
+COPY go.mod go.sum ./
+RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/g1-heartbeat ./cmd/g1-heartbeat \
     && mkdir -p /data && chown 65532:65532 /data

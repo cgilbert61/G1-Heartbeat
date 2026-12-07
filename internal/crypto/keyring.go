@@ -2,49 +2,65 @@ package crypto
 
 import (
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 )
 
-// PublicKeyEntry represents a published Ed25519 verification key (active or retired-overlapping).
+// PublicKeyEntry represents a published verification key (Ed25519 + paired ML-DSA-65, active or retired-overlapping).
 type PublicKeyEntry struct {
-	KeyID        string `json:"key_id"`
-	Algorithm    string `json:"algorithm"`
-	PublicKeyPEM string `json:"public_key_pem"`
-	Status       string `json:"status"` // "active" | "retired_verifying"
-	CreatedAt    string `json:"created_at"`
-	RetiredAt    string `json:"retired_at,omitempty"`
+	KeyID             string `json:"key_id"`
+	Algorithm         string `json:"algorithm"`
+	PublicKeyPEM      string `json:"public_key_pem,omitempty"`
+	MLDSAKeyID        string `json:"mldsa_key_id,omitempty"`
+	MLDSAAlgorithm    string `json:"mldsa_algorithm,omitempty"`
+	MLDSAPublicKeyB64 string `json:"mldsa_public_key_b64,omitempty"` // raw base64 1952-byte ML-DSA-65 public key
+	Status            string `json:"status"`                         // "active" | "retired_verifying"
+	CreatedAt         string `json:"created_at"`
+	RetiredAt         string `json:"retired_at,omitempty"`
 }
 
-// KeyRing manages the active Ed25519 signing key plus overlapping retired public keys
-// so in-flight grants and historical WORM evidence log segments continue to verify
+// KeyRing manages the active Ed25519 + ML-DSA-65 signing keys plus overlapping retired public keys
+// so in-flight grants, durable records, and historical WORM evidence log segments continue to verify
 // across rotations until they age out.
 type KeyRing struct {
-	mu       sync.RWMutex
-	active   *KeyPair
-	keyPath  string
-	ringPath string
-	pubKeys  map[string]ed25519.PublicKey
-	entries  map[string]PublicKeyEntry
+	mu           sync.RWMutex
+	active       *KeyPair
+	activeMLDSA  *MLDSAKeyPair
+	keyPath      string
+	mldsaKeyPath string
+	ringPath     string
+	pubKeys      map[string]ed25519.PublicKey
+	mldsaPubKeys map[string]*mldsa65.PublicKey
+	entries      map[string]PublicKeyEntry
 }
 
-// NewKeyRing wraps an initial active KeyPair in a KeyRing.
+// NewKeyRing wraps an initial active KeyPair in a dual-capable KeyRing (Ed25519 + ML-DSA-65).
 func NewKeyRing(active *KeyPair, keyPath string) (*KeyRing, error) {
 	kr := &KeyRing{
-		active:  active,
-		keyPath: keyPath,
-		pubKeys: make(map[string]ed25519.PublicKey),
-		entries: make(map[string]PublicKeyEntry),
+		active:       active,
+		keyPath:      keyPath,
+		pubKeys:      make(map[string]ed25519.PublicKey),
+		mldsaPubKeys: make(map[string]*mldsa65.PublicKey),
+		entries:      make(map[string]PublicKeyEntry),
 	}
 	if keyPath != "" {
 		kr.ringPath = filepath.Join(filepath.Dir(keyPath), "keyring-pub.json")
+		kr.mldsaKeyPath = keyPath + ".mldsa65"
 		_ = kr.loadRetiredLocked()
 	}
-	if err := kr.registerActiveLocked(active); err != nil {
+	mldsaKP, err := LoadOrCreateMLDSAKeyPair(kr.mldsaKeyPath)
+	if err != nil {
+		return nil, err
+	}
+	kr.activeMLDSA = mldsaKP
+	if err := kr.registerActiveLocked(active, mldsaKP); err != nil {
 		return nil, err
 	}
 	_ = kr.persistPublicRingLocked()
@@ -58,7 +74,14 @@ func (kr *KeyRing) Active() *KeyPair {
 	return kr.active
 }
 
-// PublicKeyByID looks up any active or retired-overlapping public key by KeyID.
+// ActiveMLDSA returns the current ML-DSA-65 signing KeyPair.
+func (kr *KeyRing) ActiveMLDSA() *MLDSAKeyPair {
+	kr.mu.RLock()
+	defer kr.mu.RUnlock()
+	return kr.activeMLDSA
+}
+
+// PublicKeyByID looks up any active or retired-overlapping Ed25519 public key by KeyID.
 func (kr *KeyRing) PublicKeyByID(keyID string) (ed25519.PublicKey, bool) {
 	kr.mu.RLock()
 	defer kr.mu.RUnlock()
@@ -66,6 +89,17 @@ func (kr *KeyRing) PublicKeyByID(keyID string) (ed25519.PublicKey, bool) {
 		return kr.active.PublicKey, true
 	}
 	pub, ok := kr.pubKeys[keyID]
+	return pub, ok
+}
+
+// MLDSAPublicKeyByID looks up any active or retired-overlapping ML-DSA-65 public key by KeyID.
+func (kr *KeyRing) MLDSAPublicKeyByID(keyID string) (*mldsa65.PublicKey, bool) {
+	kr.mu.RLock()
+	defer kr.mu.RUnlock()
+	if keyID == "" && kr.activeMLDSA != nil {
+		return kr.activeMLDSA.PublicKey, true
+	}
+	pub, ok := kr.mldsaPubKeys[keyID]
 	return pub, ok
 }
 
@@ -80,7 +114,7 @@ func (kr *KeyRing) PublishedKeys() []PublicKeyEntry {
 	return out
 }
 
-// Rotate generates a fresh Ed25519 active signing key, marks the previous active key
+// Rotate generates fresh Ed25519 and ML-DSA-65 active signing keys, marks the previous active keys
 // as "retired_verifying" (overlapping publication), and persists the updated key files.
 func (kr *KeyRing) Rotate() (oldKeyID, newKeyID string, err error) {
 	kr.mu.Lock()
@@ -88,6 +122,10 @@ func (kr *KeyRing) Rotate() (oldKeyID, newKeyID string, err error) {
 
 	oldKeyID = kr.active.KeyID
 	next, err := GenerateKeyPair()
+	if err != nil {
+		return "", "", err
+	}
+	nextMLDSA, err := GenerateMLDSAKeyPair()
 	if err != nil {
 		return "", "", err
 	}
@@ -104,33 +142,47 @@ func (kr *KeyRing) Rotate() (oldKeyID, newKeyID string, err error) {
 			return "", "", fmt.Errorf("replace signing key: %w", err)
 		}
 	}
+	if kr.mldsaKeyPath != "" {
+		if err := nextMLDSA.SavePrivateKey(kr.mldsaKeyPath); err != nil {
+			return "", "", fmt.Errorf("write rotated ml-dsa-65 signing key: %w", err)
+		}
+	}
 
+	nowStr := time.Now().UTC().Format(time.RFC3339)
 	if prev, ok := kr.entries[oldKeyID]; ok {
 		prev.Status = "retired_verifying"
-		prev.RetiredAt = time.Now().UTC().Format(time.RFC3339)
+		prev.RetiredAt = nowStr
 		kr.entries[oldKeyID] = prev
 	}
 	kr.active = next
-	if err := kr.registerActiveLocked(next); err != nil {
+	kr.activeMLDSA = nextMLDSA
+	if err := kr.registerActiveLocked(next, nextMLDSA); err != nil {
 		return "", "", err
 	}
 	_ = kr.persistPublicRingLocked()
 	return oldKeyID, next.KeyID, nil
 }
 
-func (kr *KeyRing) registerActiveLocked(kp *KeyPair) error {
+func (kr *KeyRing) registerActiveLocked(kp *KeyPair, pq *MLDSAKeyPair) error {
 	pubPEM, err := kp.PublicKeyPEM()
 	if err != nil {
 		return err
 	}
 	kr.pubKeys[kp.KeyID] = kp.PublicKey
-	kr.entries[kp.KeyID] = PublicKeyEntry{
+	entry := PublicKeyEntry{
 		KeyID:        kp.KeyID,
-		Algorithm:    "Ed25519",
+		Algorithm:    AlgEd25519,
 		PublicKeyPEM: string(pubPEM),
 		Status:       "active",
 		CreatedAt:    time.Now().UTC().Format(time.RFC3339),
 	}
+	if pq != nil {
+		kr.mldsaPubKeys[pq.KeyID] = pq.PublicKey
+		entry.MLDSAKeyID = pq.KeyID
+		entry.MLDSAAlgorithm = AlgMLDSA65
+		entry.MLDSAPublicKeyB64 = base64.StdEncoding.EncodeToString(pq.PublicRaw)
+	}
+	kr.entries[kp.KeyID] = entry
 	return nil
 }
 
@@ -147,6 +199,14 @@ func (kr *KeyRing) loadRetiredLocked() error {
 		return err
 	}
 	for _, e := range list {
+		if e.MLDSAKeyID != "" && e.MLDSAPublicKeyB64 != "" {
+			if raw, err := base64.StdEncoding.DecodeString(e.MLDSAPublicKeyB64); err == nil {
+				var pk mldsa65.PublicKey
+				if err := pk.UnmarshalBinary(raw); err == nil {
+					kr.mldsaPubKeys[e.MLDSAKeyID] = &pk
+				}
+			}
+		}
 		pub, err := ParsePublicKeyPEM([]byte(e.PublicKeyPEM))
 		if err != nil {
 			continue
