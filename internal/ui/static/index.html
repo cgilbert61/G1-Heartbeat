@@ -45,6 +45,7 @@
     <div class="cp-row cp-row-utility">
       <div class="flex">
         <span class="pill mono" id="pill-key">Key: loading...</span>
+        <span class="pill" id="pill-pq" title="Durable delegations, registry entries, and WORM log are dual-signed (Ed25519 + ML-DSA-65 FIPS 204). 15m per-execution grant tokens remain Ed25519-only.">Dual-Signed: Ed25519 + ML-DSA-65 (FIPS 204)</span>
         <span class="pill" id="pill-sinks">Evidence Sinks: 0 Active</span>
         <span class="pill" id="pill-deaths">Authority Deaths: 0</span>
       </div>
@@ -379,7 +380,7 @@
     <section id="tab-evidence" class="hidden">
       <div class="card">
         <div class="card-header">
-          <div class="card-title">Append-Only Signed Evidence Log (Pure-Go WORM NDJSON + SHA-256 Hash Chain + Ed25519)</div>
+          <div class="card-title">Append-Only Signed Evidence Log (Pure-Go WORM NDJSON + SHA-256 Hash Chain + Dual-Signed: Ed25519 + ML-DSA-65 FIPS 204)</div>
           <div class="flex">
             <button class="btn btn-primary" id="btn-verify-chain" type="button">Verify Cryptographic Chain</button>
             <a class="btn" href="/v1/evidence/export" target="_blank">Export NDJSON</a>

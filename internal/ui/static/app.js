@@ -438,14 +438,21 @@
 
   function renderEvidence(recs, sinks) {
     $('tbl-evidence').innerHTML = recs.length
-      ? recs.map((r) => `<tr>
+      ? recs.map((r) => {
+          const isDual = r.signing_profile === 'dual:ed25519+ml-dsa-65' || (r.payload && r.payload.signing_profile === 'dual:ed25519+ml-dsa-65');
+          const sigBadge = isDual
+            ? '<span class="badge badge-ok" title="Ed25519 + ML-DSA-65 (FIPS 204)">dual:ed25519+ml-dsa-65</span>'
+            : '<span class="badge">single (legacy)</span>';
+          const pqInfo = r.mldsa_key_id ? ` · pq:${esc(r.mldsa_key_id)}` : '';
+          return `<tr>
           <td class="mono tabular-nums">#${r.seq}</td>
           <td class="mono tabular-nums">${esc(r.timestamp)}</td>
           <td><span class="badge ${r.event_type.includes('died') || r.event_type.includes('refused') || r.event_type.includes('revoked') ? 'badge-err' : 'badge-ok'}">${esc(r.event_type)}</span></td>
           <td class="mono">${esc(r.human_id || '—')} / ${esc(r.agent_id || '—')}</td>
           <td class="mono">${esc(r.grant_id || r.connector_id || '—')}</td>
-          <td class="mono muted" style="font-size:11px;">${esc((r.entry_hash || '').slice(0, 16))}… · sig:${esc((r.signature || '').slice(0, 12))}…</td>
-        </tr>`).join('')
+          <td class="mono muted" style="font-size:11px;">${sigBadge} ${esc((r.entry_hash || '').slice(0, 16))}… · ed:${esc((r.signature || '').slice(0, 10))}…${pqInfo}</td>
+        </tr>`;
+        }).join('')
       : '<tr><td colspan="6" class="muted">Evidence log is empty.</td></tr>';
 
     $('tbl-sinks').innerHTML = sinks.length
@@ -714,8 +721,8 @@
       b.className = rep.valid ? 'badge badge-ok' : 'badge badge-err';
       b.style.display = 'inline-flex';
       b.textContent = rep.valid
-        ? `CHAIN VERIFIED: ${rep.total_records} records intact (Key ${rep.key_id}, Head ${rep.last_entry_hash.slice(0, 16)}...)`
-        : `TAMPER DETECTED at seq #${rep.failed_seq}: ${rep.failure_reason}`;
+        ? `CHAIN VERIFIED [${rep.signature_basis || 'dual-verified'}]: ${rep.total_records} records intact (Key ${rep.key_id}, Head ${rep.last_entry_hash.slice(0, 16)}...)`
+        : `TAMPER DETECTED [${rep.signature_basis || 'invalid'}] at seq #${rep.failed_seq}: ${rep.failure_reason}`;
     } catch (err) { toast(err.message); }
   });
 
