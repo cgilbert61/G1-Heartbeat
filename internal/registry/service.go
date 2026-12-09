@@ -46,7 +46,10 @@ type Agent struct {
 	SignedEnvelope *crypto.DSSEEnvelope `json:"signed_envelope,omitempty"`
 }
 
-// StandingClass defines TTLs, required signal classes, conjunction mode, and allowed scopes.
+// StandingClass defines TTLs, required signal classes, conjunction mode, session requirement, and allowed scopes.
+// By default (RequireActiveSession == false), authority persists while the named human remains in
+// good company standing in their IdP (not suspended/offboarded). Setting RequireActiveSession == true
+// enables the optional strict mode where the human must be actively logged in ("on the wire").
 type StandingClass struct {
 	ClassID                 string               `json:"class_id"`
 	SigningProfile          string               `json:"signing_profile,omitempty"`
@@ -56,6 +59,7 @@ type StandingClass struct {
 	MaxGrantTTLSeconds      int                  `json:"max_grant_ttl_seconds"`
 	RequiredSignalClasses   []string             `json:"required_signal_classes"`
 	RequireAllSignalClasses bool                 `json:"require_all_signal_classes"` // true = AND conjunction across all RequiredSignalClasses
+	RequireActiveSession    bool                 `json:"require_active_session"`     // false (default) = company good standing; true = opt-in live session required
 	AllowedScopes           []string             `json:"allowed_scopes"`
 	CreatedAt               string               `json:"created_at"`
 	SignedEnvelope          *crypto.DSSEEnvelope `json:"signed_envelope,omitempty"`
@@ -123,52 +127,88 @@ func (s *Service) VerifyDurableRecord(env crypto.DSSEEnvelope, requireDual bool)
 // Note: preserves single-record startup evidence for standard-idp, and registers
 // oncall-idp (AND conjunction) and oncall-only (explicit opt-in) directly when needed.
 func (s *Service) EnsureDefaultStandingClass(ctx context.Context) error {
-	hasAny := false
+	hasStd := false
 	_ = s.store.Read(func(st *storage.StateSnapshot) error {
-		hasAny = len(st.StandingClasses) > 0
+		_, hasStd = st.StandingClasses["standard-idp"]
 		return nil
 	})
-	if hasAny {
-		return nil
+	if !hasStd {
+		if _, err := s.CreateStandingClass(ctx, "system", StandingClass{
+			ClassID:                 "standard-idp",
+			Name:                    "Standard IdP Presence (Live Session)",
+			Description:             "Opt-in live-session presence class: requires fresh active identity-platform session (idp_presence). Default 120s grant TTL.",
+			HeartbeatTTLSeconds:     300,
+			MaxGrantTTLSeconds:      DefaultGrantTTLSeconds,
+			RequiredSignalClasses:   []string{SignalClassIdPPresence},
+			RequireAllSignalClasses: false,
+			RequireActiveSession:    true,
+			AllowedScopes:           []string{"read:*", "write:tickets", "deploy:staging", "query:metrics"},
+		}); err != nil {
+			return err
+		}
 	}
-	if _, err := s.CreateStandingClass(ctx, "system", StandingClass{
-		ClassID:                 "standard-idp",
-		Name:                    "Standard IdP Presence",
-		Description:             "Requires fresh identity-platform presence (idp_presence). Default 120s grant TTL (COMBINE default); 15m ceiling is shift-change headroom claimed per class, never by habit.",
-		HeartbeatTTLSeconds:     300,
-		MaxGrantTTLSeconds:      DefaultGrantTTLSeconds,
-		RequiredSignalClasses:   []string{SignalClassIdPPresence},
-		RequireAllSignalClasses: false,
-		AllowedScopes:           []string{"read:*", "write:tickets", "deploy:staging", "query:metrics"},
-	}); err != nil {
-		return err
-	}
-	// Seed oncall-idp (AND conjunction: oncall_roster + idp_presence) and oncall-only (opt-in)
+	// Seed good-standing (DEFAULT: company good standing in IdP — does not require active live session),
+	// live-session (OPT-IN: requires human actively logged in "on the wire"),
+	// oncall-idp (AND conjunction: oncall_roster + idp_presence), and oncall-only (opt-in)
 	// directly in state without adding extra startup evidence records (preserving existing 1-record reset tests).
 	now := time.Now().UTC().Format(time.RFC3339)
 	return s.store.Write(func(st *storage.StateSnapshot) error {
-		_ = storage.PutJSON(st.StandingClasses, "oncall-idp", StandingClass{
-			ClassID:                 "oncall-idp",
-			Name:                    "On-Call Roster + IdP Presence (AND)",
-			Description:             "Default roster class: requires BOTH fresh oncall_roster AND fresh idp_presence (AND conjunction). Grant expiry clamped to shift window_end.",
-			HeartbeatTTLSeconds:     300,
-			MaxGrantTTLSeconds:      DefaultGrantTTLSeconds,
-			RequiredSignalClasses:   []string{SignalClassOnCallRoster, SignalClassIdPPresence},
-			RequireAllSignalClasses: true,
-			AllowedScopes:           []string{"read:*", "write:tickets", "deploy:staging", "query:metrics", "incident:*"},
-			CreatedAt:               now,
-		})
-		_ = storage.PutJSON(st.StandingClasses, "oncall-only", StandingClass{
-			ClassID:                 "oncall-only",
-			Name:                    "On-Call Roster Only (Opt-In)",
-			Description:             "Explicit opt-in class: requires oncall_roster alone (IdP offboarded/suspended still blocks).",
-			HeartbeatTTLSeconds:     300,
-			MaxGrantTTLSeconds:      DefaultGrantTTLSeconds,
-			RequiredSignalClasses:   []string{SignalClassOnCallRoster},
-			RequireAllSignalClasses: false,
-			AllowedScopes:           []string{"read:*", "write:tickets", "query:metrics", "incident:*"},
-			CreatedAt:               now,
-		})
+		if _, ok := st.StandingClasses["good-standing"]; !ok {
+			_ = storage.PutJSON(st.StandingClasses, "good-standing", StandingClass{
+				ClassID:                 "good-standing",
+				Name:                    "Company Good Standing (Default)",
+				Description:             "Default mode: authority persists while the named human remains in active good company standing in their IdP (does not require an active live session). Dies immediately on suspension, offboarding, or entitlement removal.",
+				HeartbeatTTLSeconds:     300,
+				MaxGrantTTLSeconds:      DefaultGrantTTLSeconds,
+				RequiredSignalClasses:   []string{SignalClassIdPPresence},
+				RequireAllSignalClasses: false,
+				RequireActiveSession:    false,
+				AllowedScopes:           []string{"read:*", "write:tickets", "deploy:staging", "query:metrics", "incident:*"},
+				CreatedAt:               now,
+			})
+		}
+		if _, ok := st.StandingClasses["live-session"]; !ok {
+			_ = storage.PutJSON(st.StandingClasses, "live-session", StandingClass{
+				ClassID:                 "live-session",
+				Name:                    "Live Session Presence (Opt-In)",
+				Description:             "Optional strict mode: requires the named human to be actively logged in with a fresh live IdP session ('on the wire'). Authority dies on logoff, session revocation, or heartbeat TTL expiry.",
+				HeartbeatTTLSeconds:     300,
+				MaxGrantTTLSeconds:      DefaultGrantTTLSeconds,
+				RequiredSignalClasses:   []string{SignalClassIdPPresence},
+				RequireAllSignalClasses: false,
+				RequireActiveSession:    true,
+				AllowedScopes:           []string{"read:*", "write:tickets", "deploy:staging", "query:metrics", "incident:*"},
+				CreatedAt:               now,
+			})
+		}
+		if _, ok := st.StandingClasses["oncall-idp"]; !ok {
+			_ = storage.PutJSON(st.StandingClasses, "oncall-idp", StandingClass{
+				ClassID:                 "oncall-idp",
+				Name:                    "On-Call Roster + IdP Presence (AND)",
+				Description:             "Default roster class: requires BOTH fresh oncall_roster AND fresh idp_presence (AND conjunction). Grant expiry clamped to shift window_end.",
+				HeartbeatTTLSeconds:     300,
+				MaxGrantTTLSeconds:      DefaultGrantTTLSeconds,
+				RequiredSignalClasses:   []string{SignalClassOnCallRoster, SignalClassIdPPresence},
+				RequireAllSignalClasses: true,
+				RequireActiveSession:    true,
+				AllowedScopes:           []string{"read:*", "write:tickets", "deploy:staging", "query:metrics", "incident:*"},
+				CreatedAt:               now,
+			})
+		}
+		if _, ok := st.StandingClasses["oncall-only"]; !ok {
+			_ = storage.PutJSON(st.StandingClasses, "oncall-only", StandingClass{
+				ClassID:                 "oncall-only",
+				Name:                    "On-Call Roster Only (Opt-In)",
+				Description:             "Explicit opt-in class: requires oncall_roster alone (IdP offboarded/suspended still blocks).",
+				HeartbeatTTLSeconds:     300,
+				MaxGrantTTLSeconds:      DefaultGrantTTLSeconds,
+				RequiredSignalClasses:   []string{SignalClassOnCallRoster},
+				RequireAllSignalClasses: false,
+				RequireActiveSession:    true,
+				AllowedScopes:           []string{"read:*", "write:tickets", "query:metrics", "incident:*"},
+				CreatedAt:               now,
+			})
+		}
 		return nil
 	})
 }
@@ -451,6 +491,7 @@ func (s *Service) CreateStandingClass(ctx context.Context, actor string, sc Stan
 			"max_grant_ttl_seconds":      sc.MaxGrantTTLSeconds,
 			"required_signal_classes":    sc.RequiredSignalClasses,
 			"require_all_signal_classes": sc.RequireAllSignalClasses,
+			"require_active_session":     sc.RequireActiveSession,
 			"allowed_scopes":             sc.AllowedScopes,
 		},
 	})

@@ -291,6 +291,102 @@ func (e *Engine) CheckFreshness(_ context.Context, humanID string, allowedClasse
 	return nil, fmt.Errorf("no heartbeat signal recorded for human %q", humanID)
 }
 
+// CheckStanding evaluates humanID against allowedClasses according to the standing class mode:
+//   - requireActiveSession == true: strict live-session mode ("on the wire") — delegates to CheckFreshness.
+//   - requireActiveSession == false (DEFAULT): good company standing — requires a known IdP standing record
+//     in allowedClasses that is NOT suspended or offboarded (normal session logoff or idle TTL expiry does
+//     NOT revoke company standing). Fence #1 is still strictly enforced.
+func (e *Engine) CheckStanding(ctx context.Context, humanID string, allowedClasses []string, requireActiveSession bool) (*State, error) {
+	if requireActiveSession {
+		return e.CheckFreshness(ctx, humanID, allowedClasses)
+	}
+	if len(allowedClasses) == 0 {
+		allowedClasses = []string{registry.SignalClassIdPPresence}
+	}
+	var candidates []State
+	_ = e.store.Read(func(snap *storage.StateSnapshot) error {
+		for _, raw := range snap.Heartbeats {
+			var st State
+			if err := json.Unmarshal(raw, &st); err == nil && st.HumanID == humanID {
+				candidates = append(candidates, st)
+			}
+		}
+		return nil
+	})
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].LastSignalAt.After(candidates[j].LastSignalAt) })
+
+	var sawWrongClass bool
+	var bestGood *State
+	for i := range candidates {
+		st := &candidates[i]
+		if !slices.Contains(allowedClasses, st.SignalClass) {
+			sawWrongClass = true
+			continue
+		}
+		// Any IdP suspension or offboarding immediately fails company good standing
+		if st.Status == "suspended" || st.Status == "offboarded" {
+			return nil, fmt.Errorf("human %q is not in good company standing (status: %s)", humanID, st.Status)
+		}
+		if bestGood == nil {
+			cp := *st
+			bestGood = &cp
+		}
+	}
+	if bestGood != nil {
+		// In good-standing mode, grant expiry is bounded by the standing class max grant TTL,
+		// not by an elapsed interactive session clock.
+		if !time.Now().UTC().Before(bestGood.ExpiresAt) {
+			bestGood.ExpiresAt = time.Now().UTC().Add(e.defaultTTL)
+		}
+		bestGood.RemainingSeconds = int64(time.Until(bestGood.ExpiresAt).Seconds())
+		if bestGood.RemainingSeconds < 0 {
+			bestGood.RemainingSeconds = 0
+		}
+		return bestGood, nil
+	}
+	if sawWrongClass {
+		return nil, fmt.Errorf("no company standing record in required signal classes %v (privileged vault session is never substituted for idp_presence)", allowedClasses)
+	}
+	return nil, fmt.Errorf("no company standing record found for human %q", humanID)
+}
+
+// CheckAllStanding enforces AND conjunction across every signal class in requiredClasses,
+// applying requireActiveSession to idp_presence while always requiring fresh shift/vault signals.
+func (e *Engine) CheckAllStanding(ctx context.Context, humanID string, requiredClasses []string, requireActiveSession bool) (*State, error) {
+	if requireActiveSession {
+		return e.CheckAllFresh(ctx, humanID, requiredClasses)
+	}
+	if len(requiredClasses) == 0 {
+		return e.CheckStanding(ctx, humanID, []string{registry.SignalClassIdPPresence}, false)
+	}
+	var composite *State
+	for _, cls := range requiredClasses {
+		var st *State
+		var err error
+		if cls == registry.SignalClassIdPPresence {
+			st, err = e.CheckStanding(ctx, humanID, []string{cls}, false)
+		} else {
+			st, err = e.CheckFreshness(ctx, humanID, []string{cls})
+		}
+		if err != nil {
+			return nil, fmt.Errorf("required signal class %q not satisfied for human %q: %w", cls, humanID, err)
+		}
+		if composite == nil {
+			cp := *st
+			composite = &cp
+		} else {
+			if st.ExpiresAt.Before(composite.ExpiresAt) {
+				composite.ExpiresAt = st.ExpiresAt
+				composite.RemainingSeconds = st.RemainingSeconds
+			}
+			if cls == registry.SignalClassIdPPresence && len(st.Entitlements) > 0 {
+				composite.Entitlements = st.Entitlements
+			}
+		}
+	}
+	return composite, nil
+}
+
 // CheckAllFresh enforces AND conjunction across every signal class in requiredClasses.
 // Every required class must have a fresh, unexpired heartbeat for humanID.
 // Returns a composite State carrying the tightest ExpiresAt across all required classes.

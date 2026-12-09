@@ -13,12 +13,16 @@
 
 **A sponsor is a birth certificate. Heartbeat is a pulse (`v1.0.0`) — G1163RT Security Labs.**
 
-G1 Heartbeat is an open-source (Apache 2.0) agent authority management module written in Go as a **single static binary with zero sidecars**. It plugs into a customer's existing identity platform and binds every AI agent's authority to a named human whose presence signal — the **heartbeat** — must be fresh for authority to exist. Grants are minted per execution, single-use, and attenuated to the intersection of the human's entitlements and the requested scope. When the heartbeat stops (logoff, shift end, suspension, offboarding, revocation), no new grants mint and anything in flight dies immediately or within one TTL.
+G1 Heartbeat is an open-source (Apache 2.0) agent authority management module written in Go as a **single static binary with zero sidecars**. It plugs into a customer's existing identity platform and binds every AI agent's authority to a named human in **good company standing** (the default) — so agents can keep operating for asynchronous and overnight workflows without requiring the human to stay actively logged in on the wire. Grants are minted per execution, single-use, and attenuated to the intersection of the human's entitlements and the requested scope. When the human loses good standing (suspension, offboarding, entitlement removal, or delegation revocation), no new grants mint and anything in flight dies immediately.
 
-1. **Delegation Registry (`internal/registry/`)** — Binds registered AI agents to distinct named humans under configurable standing classes; refuses self-delegation and standing agent authority.
-2. **Heartbeat Engine (`internal/heartbeat/` + `internal/ssf/` + `internal/connectors/`)** — Ingests OpenID SSF/CAEP push streams first, vendor webhooks second, and labelled polling/syslog as fallback across all 10 identity & PAM platforms (Phases 0–3). Enforces strict isolation between `idp_presence` and `privileged_vault_session`.
-3. **Grant Service (`internal/grants/`)** — Mints short-lived, single-use, scope-attenuated Ed25519 grants only while the bound human's heartbeat is fresh, with event-based death layered on top of clock expiry.
-4. **Fail-Closed Verifier (`pkg/verifier/`)** — Small Go library an agent runtime or gateway calls at the moment of the act: no fresh heartbeat, no valid grant, no act.
+> **Two Standing Modes (Configurable Per Standing Class):**
+> - **Company Good Standing (`good-standing`, Default — `require_active_session: false`)**: Authority persists as long as the named human remains an active identity in good company standing in their existing IdP (Okta, Microsoft Entra ID, SailPoint, Ping, etc.). Normal interactive logoffs do not kill background agent work; suspension, offboarding, or entitlement removal kills authority immediately.
+> - **Live Session Presence (`live-session`, Optional Opt-In — `require_active_session: true`)**: Strict "on the wire" mode for high-assurance workflows where the named human must be actively logged in with a fresh live IdP session — authority dies immediately on logoff, session revocation, or heartbeat TTL expiry.
+
+1. **Delegation Registry (`internal/registry/`)** — Binds registered AI agents to distinct named humans (or dynamic on-call roster schedules) under configurable standing classes (`good-standing` by default, or opt-in `live-session` / `oncall-idp`); refuses self-delegation and standing agent authority.
+2. **Heartbeat Engine (`internal/heartbeat/` + `internal/ssf/` + `internal/connectors/`)** — Ingests OpenID SSF/CAEP push streams first, vendor webhooks second, and labelled polling/syslog as fallback across 10 identity & PAM platforms plus 5 on-call roster connectors. Enforces strict isolation between `idp_presence`, `privileged_vault_session`, and `oncall_roster`.
+3. **Grant Service (`internal/grants/`)** — Mints short-lived, single-use, scope-attenuated Ed25519 grants only while the bound human satisfies their standing class (`good-standing` by default, or opt-in `live-session`), with event-based death layered on top of clock expiry and shift-clamped expiry for on-call schedules.
+4. **Fail-Closed Verifier (`pkg/verifier/`)** — Small Go library an agent runtime or gateway calls at the moment of the act: no valid standing, no valid grant, no act.
 5. **WORM Signed Evidence Log & Embedded G1 UI (`internal/evidence/` + `internal/ui/`)** — Append-only pure-Go WORM NDJSON ledger (SHA-256 hash-chained + dual-signed: Ed25519 + ML-DSA-65 FIPS 204 via one vetted pure-Go dependency `github.com/cloudflare/circl`, tracked in the Syft SBOM; `CGO_ENABLED=0`, `FROM scratch` preserved) plus an embedded G1 Institutional Console (`//go:embed`). Per-execution 15-minute grant tokens remain Ed25519-only to preserve compact `Authorization: Bearer` header budgets. See [docs/dual_signing_contract.md](docs/dual_signing_contract.md).
 
 ---
@@ -49,7 +53,7 @@ Full step-by-step operator and auditor runbook: **[docs/operator_workflows.md](d
 </p>
 
 ### 4. Per-Execution, Scope-Attenuated Grant Minting (`Tab 4`)
-> Mints single-use, short-TTL (120s default) Ed25519 grants attenuated to the intersection of human entitlements, standing class scopes, and requested scopes — only while the bound human's heartbeat is fresh.
+> Mints single-use, short-TTL (120s default) Ed25519 grants attenuated to the intersection of human entitlements, standing class scopes, and requested scopes — while the bound human remains in good company standing (default) or holds an active live session (opt-in).
 
 <p align="center">
   <img src="docs/assets/G1-Heartbeat-Demo-4-Grants.png" alt="G1 Heartbeat - Grant Minting and Ledger" width="100%" />
@@ -80,7 +84,8 @@ Full step-by-step operator and auditor runbook: **[docs/operator_workflows.md](d
 
 ## Architectural Fences & Spec Invariants (Non-Negotiable)
 
-- **Signal Class Isolation**: The heartbeat is the named human's identity-platform presence and standing (`idp_presence`). A privileged-access vault session (`privileged_vault_session` — Idira (formerly CyberArk), Delinea, BeyondTrust) is a different signal class and is never silently substituted for `idp_presence`.
+- **Company Good Standing Default & Optional Live-Session Mode**: By default (`good-standing`, `require_active_session: false`), authority persists while the named human remains in active good company standing in their IdP and dies immediately on suspension, offboarding, or entitlement removal. Strict active-session presence (`live-session`, `require_active_session: true` — dying on logoff or session TTL expiry) is opt-in per standing class.
+- **Signal Class Isolation**: Human identity-platform standing and presence (`idp_presence`) is strictly isolated from privileged-access vault sessions (`privileged_vault_session` — Idira (formerly CyberArk), Delinea, BeyondTrust) and on-call shift rosters (`oncall_roster`); a vault session is never silently substituted for `idp_presence`.
 - **Honest Signal Latency**: Push latencies (`2000ms` for Okta/SailPoint SSF/CAEP, `5000ms` for webhooks) are labelled **design targets** until measured by a benchmark. Polling figures stand as **poll-interval bounds**, and polling is always labelled polling.
 - **Dual-Copy Entitlement Intersection & TTL Policy**: At grant mint, G1 Heartbeat intersects **both** entitlement copies — the delegation's entitlements (registration ceiling) AND the heartbeat record's entitlements (live set) — plus standing class allowed scopes and requested scopes. Default grant TTL is **120 seconds** (COMBINE default); the **15-minute ceiling** (`900s`) is documented shift-change headroom claimed per standing class, never by habit.
 - **Zero-Dependency WAL-First Single-Node Store**: v1 is strictly **one node, single-writer** (no HA implied in Kubernetes or Helm manifests), backed by a zero-dependency pure-Go `storage.Backend` interface. The signed append-only NDJSON evidence log (`evidence.ndjson`) is the write-ahead source of truth; `state.json` is a snapshot rebuilt deterministically by replay after a crash.

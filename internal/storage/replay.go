@@ -84,6 +84,7 @@ func ReplayEvidenceLog(store Backend) (int, error) {
 						"max_grant_ttl_seconds":      intVal(rec.Payload, "max_grant_ttl_seconds", 120),
 						"required_signal_classes":    strSliceVal(rec.Payload, "required_signal_classes"),
 						"require_all_signal_classes": boolVal(rec.Payload, "require_all_signal_classes"),
+						"require_active_session":     boolVal(rec.Payload, "require_active_session"),
 						"allowed_scopes":             strSliceVal(rec.Payload, "allowed_scopes"),
 						"created_at":                 rec.Timestamp,
 					})

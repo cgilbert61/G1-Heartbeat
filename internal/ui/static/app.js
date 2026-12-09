@@ -269,25 +269,36 @@
     const delClassSel = $('del-class');
     if (delClassSel && classes.length) {
       const prev = delClassSel.value;
-      delClassSel.innerHTML = classes.map((c) => {
+      const ordered = [...classes].sort((a, b) => {
+        if (a.class_id === 'good-standing') return -1;
+        if (b.class_id === 'good-standing') return 1;
+        return a.class_id.localeCompare(b.class_id);
+      });
+      delClassSel.innerHTML = ordered.map((c) => {
         const joiner = c.require_all_signal_classes ? ' AND ' : ' OR ';
         const policy = (c.required_signal_classes || []).join(joiner);
-        return `<option value="${esc(c.class_id)}">${esc(c.class_id)} — ${esc(policy)}</option>`;
+        const mode = c.require_active_session ? 'Live Session Opt-In' : 'Company Good Standing (Default)';
+        return `<option value="${esc(c.class_id)}">${esc(c.class_id)} — ${esc(policy)} · ${mode}</option>`;
       }).join('');
       if (prev && classes.some((c) => c.class_id === prev)) {
         delClassSel.value = prev;
+      } else if (classes.some((c) => c.class_id === 'good-standing')) {
+        delClassSel.value = 'good-standing';
       }
     }
 
     $('tbl-classes').innerHTML = classes.map((c) => {
       const joiner = c.require_all_signal_classes ? ' <strong>AND</strong> ' : ' ';
       const sigBadges = (c.required_signal_classes || []).map((s) => `<span class="badge ${s === 'idp_presence' ? 'badge-ok' : 'badge-vault'}">${esc(s)}</span>`).join(joiner);
+      const modeBadge = c.require_active_session
+        ? '<span class="badge badge-warn" style="margin-left:4px;">LIVE SESSION (OPT-IN)</span>'
+        : '<span class="badge badge-ok" style="margin-left:4px;">GOOD STANDING (DEFAULT)</span>';
       return `<tr>
         <td class="mono">${esc(c.class_id)}</td>
         <td>${esc(c.name)}</td>
         <td class="mono tabular-nums">${c.heartbeat_ttl_seconds}s</td>
         <td class="mono tabular-nums">${c.max_grant_ttl_seconds}s</td>
-        <td>${sigBadges}</td>
+        <td>${sigBadges}${modeBadge}</td>
         <td class="mono">${esc((c.allowed_scopes || []).join(', '))}</td>
       </tr>`;
     }).join('');
@@ -579,8 +590,8 @@
     $('del-roster-row')?.classList.toggle('hidden', !isRoster);
     if ($('del-human')) $('del-human').required = !isRoster;
     if ($('del-class')) {
-      if (isRoster && $('del-class').value === 'standard-idp') $('del-class').value = 'oncall-idp';
-      if (!isRoster && ($('del-class').value === 'oncall-idp' || $('del-class').value === 'oncall-only')) $('del-class').value = 'standard-idp';
+      if (isRoster && ($('del-class').value === 'good-standing' || $('del-class').value === 'standard-idp')) $('del-class').value = 'oncall-idp';
+      if (!isRoster && ($('del-class').value === 'oncall-idp' || $('del-class').value === 'oncall-only')) $('del-class').value = 'good-standing';
     }
   }
   $('del-mode')?.addEventListener('change', syncDelegationModeUI);

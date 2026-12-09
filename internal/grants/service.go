@@ -188,12 +188,14 @@ func (s *Service) Mint(ctx context.Context, actor string, req MintRequest) (*Gra
 		}
 	}
 
-	// Enforce standing class signal policy (AND conjunction when RequireAllSignalClasses == true)
+	// Enforce standing class signal policy:
+	//   - Default (RequireActiveSession == false): human must be in good company standing in their IdP
+	//   - Opt-in  (RequireActiveSession == true):  human must be actively logged in with a fresh live session
 	var hbState *heartbeat.State
 	if sc.RequireAllSignalClasses {
-		hbState, err = s.hb.CheckAllFresh(ctx, targetHumanID, sc.RequiredSignalClasses)
+		hbState, err = s.hb.CheckAllStanding(ctx, targetHumanID, sc.RequiredSignalClasses, sc.RequireActiveSession)
 	} else {
-		hbState, err = s.hb.CheckFreshness(ctx, targetHumanID, sc.RequiredSignalClasses)
+		hbState, err = s.hb.CheckStanding(ctx, targetHumanID, sc.RequiredSignalClasses, sc.RequireActiveSession)
 	}
 	if err != nil {
 		return refuse(targetHumanID, err.Error())
@@ -232,7 +234,7 @@ func (s *Service) Mint(ctx context.Context, actor string, req MintRequest) (*Gra
 		ttl = time.Duration(req.TTLSeconds) * time.Second
 	}
 	expiresAt := now.Add(ttl)
-	if hbState.ExpiresAt.Before(expiresAt) {
+	if sc.RequireActiveSession && hbState.ExpiresAt.Before(expiresAt) {
 		expiresAt = hbState.ExpiresAt
 	}
 	// Shift-clamped expiry: no grant outlives the on-call shift window that minted it
@@ -380,13 +382,13 @@ func (s *Service) VerifyAndConsume(ctx context.Context, req VerifyRequest) (*Ver
 	}
 	var checkErr error
 	if sc.RequireAllSignalClasses {
-		_, checkErr = s.hb.CheckAllFresh(ctx, claims.HumanID, sc.RequiredSignalClasses)
+		_, checkErr = s.hb.CheckAllStanding(ctx, claims.HumanID, sc.RequiredSignalClasses, sc.RequireActiveSession)
 	} else {
-		_, checkErr = s.hb.CheckFreshness(ctx, claims.HumanID, sc.RequiredSignalClasses)
+		_, checkErr = s.hb.CheckStanding(ctx, claims.HumanID, sc.RequiredSignalClasses, sc.RequireActiveSession)
 	}
 	if checkErr != nil {
-		_, _ = s.killSingleGrantLocked(ctx, claims.GrantID, "heartbeat_not_fresh_at_act")
-		return deny(claims.HumanID, claims.AgentID, claims.GrantID, "heartbeat not fresh: "+checkErr.Error()), nil
+		_, _ = s.killSingleGrantLocked(ctx, claims.GrantID, "standing_or_heartbeat_lost_at_act")
+		return deny(claims.HumanID, claims.AgentID, claims.GrantID, "standing check failed: "+checkErr.Error()), nil
 	}
 
 	if req.Consume {
@@ -518,12 +520,32 @@ func (s *Service) KillGrantsForSchedule(ctx context.Context, sourceID, scheduleI
 	return len(killed), nil
 }
 
-// KillGrantsForHuman immediately terminates all active grants for humanID when their
-// heartbeat stops, expires, or is revoked, recording every authority death in the Evidence Log.
+// isSessionOnlyLoss returns true when the reason represents an interactive session logoff
+// or session TTL expiration (NOT a loss of company good standing such as suspension or offboarding).
+func isSessionOnlyLoss(reason string) bool {
+	r := strings.ToLower(reason)
+	if strings.Contains(r, "suspend") || strings.Contains(r, "offboard") ||
+		strings.Contains(r, "delegation") || strings.Contains(r, "missing") ||
+		strings.Contains(r, "duty_relinquished") || strings.Contains(r, "operator") ||
+		strings.Contains(r, "emergency") {
+		return false
+	}
+	return strings.Contains(r, "session_revoked") ||
+		strings.Contains(r, "session-revoked") ||
+		strings.Contains(r, "ttl_expired") ||
+		strings.Contains(r, "vault_session_ended")
+}
+
+// KillGrantsForHuman immediately terminates active grants for humanID when their standing
+// or live session is lost, recording every authority death in the Evidence Log.
+// Session-only losses (logoff / idle TTL expiry) only terminate grants whose standing class
+// has RequireActiveSession == true; grants under good-standing (default) survive logoff and
+// only die on loss of company standing (suspension, offboarding, revocation, etc.).
 func (s *Service) KillGrantsForHuman(ctx context.Context, humanID, reason string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	sessionOnly := isSessionOnlyLoss(reason)
 	var killed []Grant
 	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 	err := s.store.Write(func(st *storage.StateSnapshot) error {
@@ -533,6 +555,15 @@ func (s *Service) KillGrantsForHuman(ctx context.Context, humanID, reason string
 				continue
 			}
 			if g.HumanID == humanID && g.Status == "active" {
+				if sessionOnly {
+					var del registry.Delegation
+					if storage.GetJSON(st.Delegations, g.DelegationID, &del) == nil {
+						var sc registry.StandingClass
+						if storage.GetJSON(st.StandingClasses, del.StandingClassID, &sc) == nil && !sc.RequireActiveSession {
+							continue
+						}
+					}
+				}
 				g.Status = "died_heartbeat_loss"
 				g.DeathReason = reason
 				g.DiedAt = nowStr
