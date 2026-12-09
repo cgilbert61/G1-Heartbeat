@@ -45,6 +45,7 @@
     <div class="cp-row cp-row-utility">
       <div class="flex">
         <span class="pill mono" id="pill-key">Key: loading...</span>
+        <span class="pill" id="pill-mode">Mode: GOOD STANDING</span>
         <span class="pill" id="pill-pq" title="Durable delegations, registry entries, and WORM log are dual-signed (Ed25519 + ML-DSA-65 FIPS 204). 15m per-execution grant tokens remain Ed25519-only.">Dual-Signed: Ed25519 + ML-DSA-65 (FIPS 204)</span>
         <span class="pill" id="pill-sinks">Evidence Sinks: 0 Active</span>
         <span class="pill" id="pill-deaths">Authority Deaths: 0</span>
@@ -78,6 +79,19 @@
   <main class="main">
     <!-- TAB 1: Heartbeats -->
     <section id="tab-heartbeats">
+      <div class="card" style="border-left:3px solid var(--accent);">
+        <div class="card-header" style="align-items:center;">
+          <div>
+            <div class="card-title">Standing Enforcement Mode <span class="badge badge-ok" id="badge-standing-mode" style="margin-left:8px;">COMPANY GOOD STANDING (DEFAULT)</span></div>
+            <div class="muted" id="desc-standing-mode" style="margin-top:4px;">Default: Authority persists while the named human remains in active good company standing in their IdP (survives normal logoff; dies immediately on suspension, offboarding, or entitlement removal).</div>
+          </div>
+          <div class="flex" style="gap:8px;flex-shrink:0;">
+            <button class="btn btn-primary" id="btn-mode-good" type="button">Company Good Standing (Default)</button>
+            <button class="btn" id="btn-mode-live" type="button">Enforce Live Heartbeat (On the Wire)</button>
+          </div>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-header">
           <div class="card-title">Live Human Presence &amp; Standing Signals</div>

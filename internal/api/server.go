@@ -109,8 +109,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/auth/logout", s.handleLogout)
 	s.mux.HandleFunc("GET /v1/auth/me", s.auth.RequireRoles(allRoles, s.handleMe))
 
-	// Overview telemetry for G1 Control Plane UI
+	// Overview telemetry & Standing Policy Mode switch for G1 Control Plane UI
 	s.mux.HandleFunc("GET /v1/overview", s.auth.RequireRoles(allRoles, s.handleOverview))
+	s.mux.HandleFunc("GET /v1/policy/standing-mode", s.auth.RequireRoles(allRoles, s.handleGetStandingMode))
+	s.mux.HandleFunc("POST /v1/policy/standing-mode", s.auth.RequireRoles(mutRoles, s.handleSetStandingMode))
 
 	// Delegation Registry
 	s.mux.HandleFunc("GET /v1/agents", s.auth.RequireRoles(allRoles, s.handleListAgents))
@@ -333,6 +335,42 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"active_sinks":          activeSinks,
 		"evidence_valid":        true,
 		"evidence_total":        evTotal,
+		"enforce_live_session":  s.reg.GetEnforceLiveSession(),
+	})
+}
+
+func (s *Server) handleGetStandingMode(w http.ResponseWriter, _ *http.Request) {
+	enforce := s.reg.GetEnforceLiveSession()
+	mode := "good_standing"
+	if enforce {
+		mode = "live_session"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"enforce_live_session": enforce,
+		"mode":                 mode,
+	})
+}
+
+func (s *Server) handleSetStandingMode(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		EnforceLiveSession bool `json:"enforce_live_session"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	p := auth.FromContext(r.Context())
+	if err := s.reg.SetEnforceLiveSession(r.Context(), p.OperatorID, body.EnforceLiveSession); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	mode := "good_standing"
+	if body.EnforceLiveSession {
+		mode = "live_session"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"enforce_live_session": body.EnforceLiveSession,
+		"mode":                 mode,
 	})
 }
 

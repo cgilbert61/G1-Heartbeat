@@ -188,14 +188,15 @@ func (s *Service) Mint(ctx context.Context, actor string, req MintRequest) (*Gra
 		}
 	}
 
-	// Enforce standing class signal policy:
-	//   - Default (RequireActiveSession == false): human must be in good company standing in their IdP
-	//   - Opt-in  (RequireActiveSession == true):  human must be actively logged in with a fresh live session
+	// Enforce standing class signal policy (combined with the global EnforceLiveSession switch):
+	//   - Default (requireLive == false): human must be in good company standing in their IdP
+	//   - Opt-in  (requireLive == true):  human must be actively logged in with a fresh live session
+	requireLive := sc.RequireActiveSession || s.reg.GetEnforceLiveSession()
 	var hbState *heartbeat.State
 	if sc.RequireAllSignalClasses {
-		hbState, err = s.hb.CheckAllStanding(ctx, targetHumanID, sc.RequiredSignalClasses, sc.RequireActiveSession)
+		hbState, err = s.hb.CheckAllStanding(ctx, targetHumanID, sc.RequiredSignalClasses, requireLive)
 	} else {
-		hbState, err = s.hb.CheckStanding(ctx, targetHumanID, sc.RequiredSignalClasses, sc.RequireActiveSession)
+		hbState, err = s.hb.CheckStanding(ctx, targetHumanID, sc.RequiredSignalClasses, requireLive)
 	}
 	if err != nil {
 		return refuse(targetHumanID, err.Error())
@@ -234,7 +235,7 @@ func (s *Service) Mint(ctx context.Context, actor string, req MintRequest) (*Gra
 		ttl = time.Duration(req.TTLSeconds) * time.Second
 	}
 	expiresAt := now.Add(ttl)
-	if sc.RequireActiveSession && hbState.ExpiresAt.Before(expiresAt) {
+	if requireLive && hbState.ExpiresAt.Before(expiresAt) {
 		expiresAt = hbState.ExpiresAt
 	}
 	// Shift-clamped expiry: no grant outlives the on-call shift window that minted it
@@ -380,11 +381,12 @@ func (s *Service) VerifyAndConsume(ctx context.Context, req VerifyRequest) (*Ver
 			return deny(claims.HumanID, claims.AgentID, claims.GrantID, "on-call responder changed or duty ended"), nil
 		}
 	}
+	requireLive := sc.RequireActiveSession || s.reg.GetEnforceLiveSession()
 	var checkErr error
 	if sc.RequireAllSignalClasses {
-		_, checkErr = s.hb.CheckAllStanding(ctx, claims.HumanID, sc.RequiredSignalClasses, sc.RequireActiveSession)
+		_, checkErr = s.hb.CheckAllStanding(ctx, claims.HumanID, sc.RequiredSignalClasses, requireLive)
 	} else {
-		_, checkErr = s.hb.CheckStanding(ctx, claims.HumanID, sc.RequiredSignalClasses, sc.RequireActiveSession)
+		_, checkErr = s.hb.CheckStanding(ctx, claims.HumanID, sc.RequiredSignalClasses, requireLive)
 	}
 	if checkErr != nil {
 		_, _ = s.killSingleGrantLocked(ctx, claims.GrantID, "standing_or_heartbeat_lost_at_act")
@@ -555,7 +557,7 @@ func (s *Service) KillGrantsForHuman(ctx context.Context, humanID, reason string
 				continue
 			}
 			if g.HumanID == humanID && g.Status == "active" {
-				if sessionOnly {
+				if sessionOnly && !st.EnforceLiveSession {
 					var del registry.Delegation
 					if storage.GetJSON(st.Delegations, g.DelegationID, &del) == nil {
 						var sc registry.StandingClass

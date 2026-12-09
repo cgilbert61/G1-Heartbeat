@@ -510,6 +510,42 @@ func (s *Service) GetStandingClass(_ context.Context, classID string) (*Standing
 	return &sc, nil
 }
 
+// GetEnforceLiveSession returns the global standing policy toggle:
+// false (default) = Company Good Standing; true = Enforce Live Heartbeat ("on the wire").
+func (s *Service) GetEnforceLiveSession() bool {
+	var enforce bool
+	_ = s.store.Read(func(st *storage.StateSnapshot) error {
+		enforce = st.EnforceLiveSession
+		return nil
+	})
+	return enforce
+}
+
+// SetEnforceLiveSession switches the control-plane standing policy between
+// Company Good Standing (false, default) and Enforce Live Heartbeat (true, opt-in),
+// recording an audited event in the WORM Evidence Log.
+func (s *Service) SetEnforceLiveSession(ctx context.Context, actor string, enforce bool) error {
+	if err := s.store.Write(func(st *storage.StateSnapshot) error {
+		st.EnforceLiveSession = enforce
+		return nil
+	}); err != nil {
+		return err
+	}
+	mode := "good_standing"
+	if enforce {
+		mode = "live_session"
+	}
+	_, _ = s.log.Append(ctx, evidence.Record{
+		EventType: "standing_policy.mode_changed",
+		Actor:     actor,
+		Payload: map[string]any{
+			"enforce_live_session": enforce,
+			"mode":                 mode,
+		},
+	})
+	return nil
+}
+
 // ListStandingClasses returns all configured standing classes.
 func (s *Service) ListStandingClasses(_ context.Context) ([]StandingClass, error) {
 	var out []StandingClass

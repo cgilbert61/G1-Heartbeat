@@ -47,6 +47,7 @@ type StateSnapshot struct {
 	Operators            map[string]json.RawMessage `json:"operators"`
 	RosterSchedules      map[string]json.RawMessage `json:"roster_schedules"` // key: source_id + "\x00" + schedule_id
 	RosterStates         map[string]json.RawMessage `json:"roster_states"`    // key: source_id + "\x00" + schedule_id + "\x00" + position
+	EnforceLiveSession   bool                       `json:"enforce_live_session"` // false (default) = company good standing; true = enforce live active session ("on the wire")
 }
 
 // Store is the v1 single-node, single-writer, zero-dependency pure-Go embedded store.

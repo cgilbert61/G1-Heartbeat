@@ -73,6 +73,8 @@ func ReplayEvidenceLog(store Backend) (int, error) {
 						_ = PutJSON(st.Delegations, delID, m)
 					}
 				}
+			case "standing_policy.mode_changed":
+				st.EnforceLiveSession = boolVal(rec.Payload, "enforce_live_session")
 			case "standing_class.configured":
 				classID := strVal(rec.Payload, "class_id", "")
 				if classID != "" {

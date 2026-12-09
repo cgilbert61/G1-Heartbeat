@@ -84,6 +84,7 @@
       $('pill-key').textContent = `Key: ${ov.key_id}`;
       $('pill-sinks').textContent = `Evidence Sinks: ${ov.active_sinks} Active`;
       $('pill-deaths').textContent = `Authority Deaths: ${ov.authority_deaths}`;
+      renderStandingModeSwitch(!!ov.enforce_live_session);
       $('status-pill').innerHTML = `<span class="dot dot-ok"></span> OPERATIONAL · ${ov.active_grants} Active Grants`;
 
       $('cnt-hb').textContent = (hbs.heartbeats || []).length;
@@ -105,6 +106,42 @@
       if (e.message !== 'Authentication required') toast(e.message);
     }
   }
+
+  function renderStandingModeSwitch(enforceLive) {
+    if ($('pill-mode')) {
+      $('pill-mode').textContent = enforceLive ? 'Mode: LIVE HEARTBEAT (ON WIRE)' : 'Mode: GOOD STANDING';
+    }
+    if ($('badge-standing-mode')) {
+      $('badge-standing-mode').textContent = enforceLive ? 'LIVE HEARTBEAT ENFORCED (ON THE WIRE)' : 'COMPANY GOOD STANDING (DEFAULT)';
+      $('badge-standing-mode').className = enforceLive ? 'badge badge-warn' : 'badge badge-ok';
+    }
+    if ($('desc-standing-mode')) {
+      $('desc-standing-mode').textContent = enforceLive
+        ? 'Strict mode active: the named human must be actively logged in with a fresh live IdP session ("on the wire"). Authority dies immediately on logoff, session revocation, or heartbeat TTL expiry.'
+        : 'Default: Authority persists while the named human remains in active good company standing in their IdP (survives normal logoff; dies immediately on suspension, offboarding, or entitlement removal).';
+    }
+    if ($('btn-mode-good') && $('btn-mode-live')) {
+      $('btn-mode-good').className = enforceLive ? 'btn' : 'btn btn-primary';
+      $('btn-mode-live').className = enforceLive ? 'btn btn-primary' : 'btn';
+    }
+  }
+
+  async function setStandingMode(enforceLive) {
+    try {
+      await api('/v1/policy/standing-mode', {
+        method: 'POST',
+        body: JSON.stringify({ enforce_live_session: enforceLive }),
+      });
+      renderStandingModeSwitch(enforceLive);
+      toast(enforceLive
+        ? 'Switched to Enforce Live Heartbeat (On the Wire) — logged in WORM Evidence Vault'
+        : 'Switched to Company Good Standing (Default) — logged in WORM Evidence Vault');
+      loadAll();
+    } catch (err) { toast(err.message); }
+  }
+
+  $('btn-mode-good')?.addEventListener('click', () => setStandingMode(false));
+  $('btn-mode-live')?.addEventListener('click', () => setStandingMode(true));
 
   function renderHeartbeats(list) {
     $('tbl-heartbeats').innerHTML = list.length
