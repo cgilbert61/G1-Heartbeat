@@ -52,6 +52,7 @@
       <div class="flex">
         <button class="btn btn-primary" id="btn-demo-import" type="button">1. Demo: Import Entra ID Agents (100)</button>
         <button class="btn btn-primary" id="btn-demo-servicenow-sync" type="button">2. Demo: Sync ServiceNow On-Call</button>
+        <button class="btn btn-primary" id="btn-demo-standing" type="button">3. Demo: Good Standing vs. Live Session</button>
         <button class="btn" id="btn-demo-reset" type="button">Reset Demo</button>
         <button class="btn" id="btn-theme" type="button">Dark</button>
         <span class="pill" id="pill-user">Not signed in</span>
@@ -352,6 +353,16 @@
 
     <!-- TAB 4: Grants & Verifier -->
     <section id="tab-grants" class="hidden">
+      <div class="card hidden" id="card-standing-demo-banner" style="border-left:3px solid var(--accent);">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Good Standing (Default) vs. Live Session (Opt-In) — Evening Logoff Simulated</div>
+            <div class="muted" id="standing-demo-summary">Alice logged off: her <strong>live-session</strong> grant died immediately, while her <strong>good-standing</strong> grant remains <strong>ACTIVE</strong>.</div>
+          </div>
+          <button class="btn btn-danger" id="btn-demo-offboard-alice" type="button">Now Offboard Alice in IdP (Kills Good-Standing Grant)</button>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-header"><div class="card-title">Mint Per-Execution, Single-Use, Scope-Attenuated Grant</div></div>
         <form id="form-mint">

@@ -521,9 +521,34 @@
     } catch (err) { toast(err.message); }
   });
 
+  $('btn-demo-standing')?.addEventListener('click', async () => {
+    try {
+      const res = await api('/v1/demo/standing-modes', { method: 'POST' });
+      $('card-standing-demo-banner')?.classList.remove('hidden');
+      if ($('standing-demo-summary')) {
+        $('standing-demo-summary').innerHTML = `Simulated evening logoff for <code>${esc(res.human_id)}</code>: <strong>good-standing</strong> grant (<code>${esc(res.good_standing_grant_id)}</code>) stayed <strong>ACTIVE</strong>, while opt-in <strong>live-session</strong> grant (<code>${esc(res.live_session_grant_id)}</code>) died immediately.`;
+      }
+      toast('Good Standing vs. Live Session demo complete — inspect active vs. dead grants below');
+      switchTab('grants');
+      loadAll();
+    } catch (err) { toast(err.message); }
+  });
+
+  $('btn-demo-offboard-alice')?.addEventListener('click', async () => {
+    try {
+      await api('/v1/demo/offboard-alice', { method: 'POST' });
+      if ($('standing-demo-summary')) {
+        $('standing-demo-summary').innerHTML = 'Alice was <strong>OFFBOARDED</strong> in IdP — her remaining <strong>good-standing</strong> grant died immediately and new mints are blocked.';
+      }
+      toast('Alice offboarded in IdP — good-standing grant killed immediately');
+      loadAll();
+    } catch (err) { toast(err.message); }
+  });
+
   $('btn-demo-reset').addEventListener('click', async () => {
     try {
       await api('/v1/demo/reset', { method: 'POST' });
+      $('card-standing-demo-banner')?.classList.add('hidden');
       toast('Demo reset complete: all stores, evidence log, and counters cleared');
       loadAll();
     } catch (err) { toast(err.message); }
@@ -534,7 +559,7 @@
       const res = await api('/v1/delegations/bind-staged', {
         method: 'POST',
         body: JSON.stringify({
-          standing_class_id: $('del-class').value || 'standard-idp',
+          standing_class_id: $('del-class').value || 'good-standing',
           entitlements: ($('del-ent').value || 'read:tickets').split(',').map((s) => s.trim()).filter(Boolean),
         }),
       });

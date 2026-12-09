@@ -143,11 +143,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/roster/issues", s.auth.RequireRoles(allRoles, s.handleListRosterIssues))
 	s.mux.HandleFunc("POST /v1/roster/resolve", s.auth.RequireRoles(mutRoles, s.handleResolveRosterIssue))
 
-	// Interactive Demo: Mock Entra ID 100-agent paged import + Mock ServiceNow On-Call Table API + Reset Demo
+	// Interactive Demo: Mock Entra ID 100-agent paged import + Mock ServiceNow On-Call Table API + Standing Modes Demo + Reset Demo
 	s.mux.HandleFunc("GET /v1/demo/mock-entra/v1.0/servicePrincipals", s.handleMockEntraAgents)
 	s.mux.HandleFunc("GET /v1/demo/mock-servicenow/api/now/table/{table}", s.handleMockServiceNowTable)
 	s.mux.HandleFunc("POST /v1/demo/import-entra", s.auth.RequireRoles(mutRoles, s.handleDemoImportEntra))
 	s.mux.HandleFunc("POST /v1/demo/import-servicenow", s.auth.RequireRoles(mutRoles, s.handleDemoImportServiceNow))
+	s.mux.HandleFunc("POST /v1/demo/standing-modes", s.auth.RequireRoles(mutRoles, s.handleDemoStandingModes))
+	s.mux.HandleFunc("POST /v1/demo/offboard-alice", s.auth.RequireRoles(mutRoles, s.handleDemoOffboardHuman))
 	s.mux.HandleFunc("POST /v1/demo/reset", s.auth.RequireRoles(mutRoles, s.handleDemoReset))
 
 	// Grant Service & Verifier Endpoints

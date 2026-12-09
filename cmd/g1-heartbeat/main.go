@@ -192,18 +192,28 @@ func runDemo() {
 	})
 	must(err)
 
-	_, err = reg.RegisterAgent(ctx, "demo", registry.Agent{AgentID: "agent-ops-01", DisplayName: "Ops Agent 01"})
+	_, err = reg.RegisterAgent(ctx, "demo", registry.Agent{AgentID: "agent-ops-good-standing", DisplayName: "Overnight Ops Agent (Good Standing Default)"})
 	must(err)
-	del, err := reg.RegisterDelegation(ctx, "demo", registry.Delegation{
-		AgentID:          "agent-ops-01",
+	_, err = reg.RegisterAgent(ctx, "demo", registry.Agent{AgentID: "agent-ops-live-session", DisplayName: "On-The-Wire Agent (Live Session Opt-In)"})
+	must(err)
+	delGood, err := reg.RegisterDelegation(ctx, "demo", registry.Delegation{
+		AgentID:          "agent-ops-good-standing",
 		HumanID:          "alice@corp.example",
 		HumanDisplayName: "Alice",
-		StandingClassID:  "standard-idp",
+		StandingClassID:  "good-standing",
+		Entitlements:     []string{"read:tickets", "write:tickets"},
+	})
+	must(err)
+	delLive, err := reg.RegisterDelegation(ctx, "demo", registry.Delegation{
+		AgentID:          "agent-ops-live-session",
+		HumanID:          "alice@corp.example",
+		HumanDisplayName: "Alice",
+		StandingClassID:  "live-session",
 		Entitlements:     []string{"read:tickets", "write:tickets"},
 	})
 	must(err)
 
-	// Q1: Authority mints while the human's heartbeat is fresh
+	// Q1: Authority mints while Alice is in good company standing (and logged in)
 	_, err = hb.Ingest(ctx, heartbeat.SignalEvent{
 		SourceID:           "okta-prod",
 		VendorID:           "okta",
@@ -212,25 +222,32 @@ func runDemo() {
 		TransportMode:      heartbeat.TransportSSFCAEPPush,
 		PublishedLatencyMs: 2000,
 		EventKind:          heartbeat.EventPresenceFresh,
-		TTLSeconds:         2,
+		TTLSeconds:         60,
 	})
 	must(err)
 
 	g1, err := gr.Mint(ctx, "demo", grants.MintRequest{
-		DelegationID:    del.DelegationID,
-		AgentID:         "agent-ops-01",
+		DelegationID:    delGood.DelegationID,
+		AgentID:         "agent-ops-good-standing",
 		RequestedScopes: []string{"read:tickets", "admin:delete_all"}, // admin:delete_all attenuated out
 		TTLSeconds:      60,
 	})
 	must(err)
 	dec, err := ver.VerifyAndConsume(ctx, g1.Token, "read:tickets")
 	must(err)
-	fmt.Printf("[Q1 PASS] Authority minted & verified while Alice is present (grant=%s, attenuated=%v)\n", dec.GrantID, dec.AttenuatedScopes)
+	fmt.Printf("[Q1 PASS] Authority minted & verified under good-standing (grant=%s, attenuated=%v)\n", dec.GrantID, dec.AttenuatedScopes)
 
-	// Mint a second in-flight grant, then revoke Alice's heartbeat via CAEP session-revoked
-	g2, err := gr.Mint(ctx, "demo", grants.MintRequest{
-		DelegationID:    del.DelegationID,
-		AgentID:         "agent-ops-01",
+	// Mint in-flight grants for BOTH good-standing (default) and live-session (opt-in), then simulate evening logoff
+	gGoodOvernight, err := gr.Mint(ctx, "demo", grants.MintRequest{
+		DelegationID:    delGood.DelegationID,
+		AgentID:         "agent-ops-good-standing",
+		RequestedScopes: []string{"write:tickets"},
+		TTLSeconds:      60,
+	})
+	must(err)
+	gLiveWire, err := gr.Mint(ctx, "demo", grants.MintRequest{
+		DelegationID:    delLive.DelegationID,
+		AgentID:         "agent-ops-live-session",
 		RequestedScopes: []string{"write:tickets"},
 		TTLSeconds:      60,
 	})
@@ -248,15 +265,44 @@ func runDemo() {
 	})
 	must(err)
 
-	if _, err := ver.VerifyAndConsume(ctx, g2.Token, "write:tickets"); err == nil {
-		fmt.Fprintln(os.Stderr, "[Q2 FAIL] In-flight grant should have died on heartbeat loss")
+	if _, err := ver.VerifyAndConsume(ctx, gLiveWire.Token, "write:tickets"); err == nil {
+		fmt.Fprintln(os.Stderr, "[Q2 FAIL] Opt-in live-session grant should have died on logoff")
 		os.Exit(1)
 	}
-	if _, err := gr.Mint(ctx, "demo", grants.MintRequest{DelegationID: del.DelegationID, AgentID: "agent-ops-01", RequestedScopes: []string{"read:tickets"}}); err == nil {
-		fmt.Fprintln(os.Stderr, "[Q2 FAIL] New grant should not mint without fresh heartbeat")
+	if decGood, err := ver.VerifyAndConsume(ctx, gGoodOvernight.Token, "write:tickets"); err != nil || !decGood.Allowed {
+		fmt.Fprintln(os.Stderr, "[Q2 FAIL] Default good-standing grant should have survived normal logoff")
 		os.Exit(1)
 	}
-	fmt.Printf("[Q2 PASS] Heartbeat stopped -> in-flight grant %s died immediately & new mints refused\n", g2.GrantID)
+	fmt.Printf("[Q2a PASS] Evening logoff -> opt-in live-session grant %s died immediately; default good-standing grant %s survived\n", gLiveWire.GrantID, gGoodOvernight.GrantID)
+
+	// Now offboard Alice in IdP -> loss of company good standing kills good-standing grants immediately
+	gGoodBeforeOffboard, err := gr.Mint(ctx, "demo", grants.MintRequest{
+		DelegationID:    delGood.DelegationID,
+		AgentID:         "agent-ops-good-standing",
+		RequestedScopes: []string{"read:tickets"},
+		TTLSeconds:      60,
+	})
+	must(err)
+	_, err = hb.Ingest(ctx, heartbeat.SignalEvent{
+		SourceID:           "okta-prod",
+		VendorID:           "okta",
+		HumanID:            "alice@corp.example",
+		SignalClass:        registry.SignalClassIdPPresence,
+		TransportMode:      heartbeat.TransportSSFCAEPPush,
+		PublishedLatencyMs: 2000,
+		EventKind:          heartbeat.EventHumanOffboarded,
+		Reason:             "idp_offboarded",
+	})
+	must(err)
+	if _, err := ver.VerifyAndConsume(ctx, gGoodBeforeOffboard.Token, "read:tickets"); err == nil {
+		fmt.Fprintln(os.Stderr, "[Q2 FAIL] Good-standing grant should have died on human_offboarded")
+		os.Exit(1)
+	}
+	if _, err := gr.Mint(ctx, "demo", grants.MintRequest{DelegationID: delGood.DelegationID, AgentID: "agent-ops-good-standing", RequestedScopes: []string{"read:tickets"}}); err == nil {
+		fmt.Fprintln(os.Stderr, "[Q2 FAIL] New grant should not mint after human_offboarded")
+		os.Exit(1)
+	}
+	fmt.Printf("[Q2b PASS] Human offboarded -> good-standing grant %s died immediately & new mints refused\n", gGoodBeforeOffboard.GrantID)
 
 	// Q3: Every mint, refusal, heartbeat loss, and authority death is in the signed Evidence Log
 	rep, err := evLog.VerifyChain(ctx)

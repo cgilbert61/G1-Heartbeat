@@ -70,7 +70,21 @@ At the top of **Tab 2**, the **On-Call Roster Resolution & Highlighted Issues (1
 
 ---
 
-## Step 4 — Inspect Every Control-Plane Tab
+## Step 4 — Demo: Company Good Standing (Default) vs. Live Session Presence (Opt-In)
+
+1. Click **`3. Demo: Good Standing vs. Live Session`** in the top utility bar.
+2. G1 Heartbeat registers two agents for `alice.chen@contoso.example`:
+   - **`agent-overnight-good-standing`** bound under **`good-standing`** (*Default — `require_active_session: false`*)
+   - **`agent-wire-live-session`** bound under **`live-session`** (*Opt-In — `require_active_session: true`*)
+3. Both agents mint an active grant, and G1 Heartbeat then simulates **Alice logging off for the evening (`session_revoked`)**:
+   - In **Tab 4 (`Grants & Verifier`)**, **`agent-wire-live-session`** (`live-session`) shows **`died_heartbeat_loss`** (killed immediately on logoff).
+   - **`agent-overnight-good-standing`** (`good-standing`) remains **`ACTIVE`** because Alice is still an active employee in good company standing.
+4. Click **`Now Offboard Alice in IdP (Kills Good-Standing Grant)`** in the banner at the top of Tab 4:
+   - G1 Heartbeat ingests `human_offboarded` from the IdP — the remaining **`good-standing`** grant dies immediately and all future mints for Alice are refused.
+
+---
+
+## Step 5 — Inspect Every Control-Plane Tab
 
 - **Tab 1 (`Heartbeats & Live Standing`)**: Observe both `idp_presence` and `oncall_roster` heartbeats ticking live with remaining TTL countdowns.
 - **Tab 3 (`Connectors`)**:
